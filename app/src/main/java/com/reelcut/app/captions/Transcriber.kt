@@ -2,7 +2,7 @@ package com.reelcut.app.captions
 
 import android.content.Context
 import android.net.Uri
-import com.reelcut.app.Caption
+import com.reelcut.app.model.Words
 import com.reelcut.app.media.AudioDecoder
 import com.reelcut.app.media.FloatList
 import com.reelcut.app.media.Resampler
@@ -98,7 +98,7 @@ object Transcriber {
         return out.toArray()
     }
 
-    fun transcribe(context: Context, audio16k: FloatArray, language: String): List<Caption> {
+    fun transcribe(context: Context, audio16k: FloatArray, language: String): List<Words> {
         if (audio16k.size < 16_000) return emptyList()
         val ctx = WhisperNative.initContext(modelFile(context).absolutePath)
         if (ctx == 0L) {
@@ -117,13 +117,13 @@ object Transcriber {
 
     private val noise = Regex("""^[\[(*♪].*[\])*♪]$""")
 
-    private fun parse(text: String): List<Caption> {
+    private fun parse(text: String): List<Words> {
         val list = text.lineSequence().mapNotNull { line ->
             val parts = line.split('\t', limit = 3)
             if (parts.size < 3) return@mapNotNull null
             val words = parts[2].trim()
             if (words.isEmpty() || noise.matches(words)) return@mapNotNull null
-            Caption(parts[0].toLong(), parts[1].toLong(), words)
+            Words(parts[0].toLong(), parts[1].toLong(), words)
         }.toMutableList()
         // Make sure captions never overlap and each stays up long enough to read.
         for (i in list.indices) {

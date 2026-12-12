@@ -1,62 +1,54 @@
 package com.reelcut.app
 
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
 import androidx.media3.common.util.UnstableApi
-import com.reelcut.app.ui.CaptionReviewScreen
-import com.reelcut.app.ui.DoneScreen
+import com.reelcut.app.ui.AddMediaScreen
+import com.reelcut.app.ui.C
 import com.reelcut.app.ui.EditorScreen
-import com.reelcut.app.ui.FailedScreen
-import com.reelcut.app.ui.WorkingScreen
-
-val Accent = Color(0xFFFF4D6D)
+import com.reelcut.app.ui.ExportScreen
+import com.reelcut.app.ui.HomeScreen
+import com.reelcut.app.ui.ReelCutTheme
+import com.reelcut.app.ui.RenderScreen
+import com.reelcut.app.ui.SettingsScreen
 
 @UnstableApi
 class MainActivity : ComponentActivity() {
-    private val vm: EditorViewModel by viewModels()
+    private val vm: AppViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Accent,
-                    onPrimary = Color.White,
-                    secondary = Color(0xFFFFB3C1),
-                    background = Color(0xFF0E0E12),
-                    surface = Color(0xFF0E0E12),
-                    surfaceVariant = Color(0xFF1C1C24),
-                    surfaceContainer = Color(0xFF17171E),
-                    surfaceContainerHigh = Color(0xFF1F1F28),
-                ),
-            ) {
-                val stage = vm.stage
-                // Rendering stops if the screen locks and Android pauses the app, so keep it awake.
-                LaunchedEffect(stage is Stage.Working) {
-                    if (stage is Stage.Working) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-                BackHandler(enabled = stage !is Stage.Editing) {
-                    if (stage is Stage.Working) vm.cancel() else vm.backToEditing()
-                }
-                when (stage) {
-                    Stage.Editing -> EditorScreen(vm)
-                    is Stage.Working -> WorkingScreen(stage, onCancel = vm::cancel)
-                    is Stage.ReviewCaptions -> CaptionReviewScreen(
-                        initial = stage.captions,
-                        onRender = vm::finish,
-                        onSkip = { vm.finish(emptyList()) },
-                    )
-                    is Stage.Done -> DoneScreen(stage, onEditAgain = vm::backToEditing, onNew = vm::startOver)
-                    is Stage.Failed -> FailedScreen(stage.message, onBack = vm::backToEditing)
+            ReelCutTheme {
+                Box(Modifier.fillMaxSize().background(C.Bg).safeDrawingPadding()) {
+                    BackHandler(enabled = vm.stack.size > 1) { vm.back() }
+                    when (val s = vm.screen) {
+                        Screen.Home -> HomeScreen(vm)
+                        is Screen.AddMedia -> AddMediaScreen(vm, s.projectId, s.adding)
+                        is Screen.Editor -> EditorScreen(vm, vm.editorFor(s.projectId))
+                        is Screen.Export -> ExportScreen(vm, s.projectId)
+                        is Screen.Render -> RenderScreen(vm, s.projectId)
+                        Screen.Settings -> SettingsScreen(vm)
+                    }
+                    vm.message?.let { msg ->
+                        AlertDialog(
+                            onDismissRequest = { vm.message = null },
+                            confirmButton = { TextButton(onClick = { vm.message = null }) { Text("OK") } },
+                            text = { Text(msg) },
+                            containerColor = C.Raised,
+                        )
+                    }
                 }
             }
         }
