@@ -70,13 +70,21 @@ object Jobs {
             is ExportJob -> exports.trySend(job)
             else -> analysis.trySend(job)
         }
-        ContextCompat.startForegroundService(context, Intent(context, WorkService::class.java))
+        // Starting a foreground service from the background isn't allowed, but a running one
+        // picks new work up from the channels by itself.
+        if (!serviceRunning) ContextCompat.startForegroundService(context, Intent(context, WorkService::class.java))
     }
+
+    @Volatile
+    internal var serviceRunning = false
+
+    internal val running = HashMap<String, kotlinx.coroutines.Job>()
 
     private val cancelled = HashSet<String>()
 
     fun cancel(key: String) {
         synchronized(cancelled) { cancelled += key }
+        synchronized(running) { running[key]?.cancel() }
         _states.update { m -> m[key]?.let { m + (key to it.copy(status = Status.FAILED, error = "Cancelled")) } ?: m }
     }
 

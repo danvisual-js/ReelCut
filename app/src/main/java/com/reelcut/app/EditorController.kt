@@ -143,11 +143,22 @@ class EditorController(private val app: App, val projectId: String, private val 
 
     fun pause() { if (player.playWhenReady) player.pause() }
 
+    private var lastSeekAt = 0L
+    private var pendingSeek: Job? = null
+
+    /** Seeks the preview; rapid scrubbing is thinned out so the decoder keeps up. */
     fun seek(ms: Long) {
         val d = plan.value?.durationMs ?: 0
         val t = ms.coerceIn(0, (d - 1).coerceAtLeast(0))
         position.value = t
-        player.seekTo(t)
+        val now = System.currentTimeMillis()
+        pendingSeek?.cancel()
+        if (now - lastSeekAt > 90) {
+            lastSeekAt = now
+            player.seekTo(t)
+        } else {
+            pendingSeek = scope.launch { delay(100); lastSeekAt = System.currentTimeMillis(); player.seekTo(position.value) }
+        }
     }
 
     fun release() {

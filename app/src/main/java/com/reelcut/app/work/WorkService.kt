@@ -51,6 +51,7 @@ class WorkService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         goForeground(notification("Working…", null))
+        Jobs.serviceRunning = true
         if (!started) {
             started = true
             repeat(2) { lane(Jobs.downloads) }
@@ -62,6 +63,7 @@ class WorkService : Service() {
     }
 
     override fun onDestroy() {
+        Jobs.serviceRunning = false
         scope.cancel()
         super.onDestroy()
     }
@@ -77,18 +79,22 @@ class WorkService : Service() {
         for (job in channel) {
             if (Jobs.isCancelled(job.key)) { Jobs.clearCancel(job.key); continue }
             Jobs.set(job.key) { it.copy(status = Status.RUNNING, detail = "") }
-            try {
-                run(job)
-                if (Jobs.states.value[job.key]?.status == Status.RUNNING) Jobs.set(job.key) { it.copy(status = Status.DONE, progress = 1f) }
-            } catch (e: CancellationException) {
-                Jobs.set(job.key) { it.copy(status = Status.FAILED, error = "Cancelled") }
-                if (!isActive) throw e
-            } catch (e: Throwable) {
-                Jobs.set(job.key) { it.copy(status = Status.FAILED, error = friendly(e)) }
-                if (job is ExportJob) doneNotification(job, null, friendly(e))
-            } finally {
-                Jobs.clearCancel(job.key)
+            // Each job runs as its own coroutine so Jobs.cancel can stop it, render included.
+            val child = scope.launch {
+                try {
+                    run(job)
+                    if (Jobs.states.value[job.key]?.status == Status.RUNNING) Jobs.set(job.key) { it.copy(status = Status.DONE, progress = 1f) }
+                } catch (e: CancellationException) {
+                    Jobs.set(job.key) { it.copy(status = Status.FAILED, error = "Cancelled") }
+                } catch (e: Throwable) {
+                    Jobs.set(job.key) { it.copy(status = Status.FAILED, error = friendly(e)) }
+                    if (job is ExportJob) doneNotification(job, null, friendly(e))
+                }
             }
+            synchronized(Jobs.running) { Jobs.running[job.key] = child }
+            child.join()
+            synchronized(Jobs.running) { Jobs.running.remove(job.key) }
+            Jobs.clearCancel(job.key)
         }
     }
 

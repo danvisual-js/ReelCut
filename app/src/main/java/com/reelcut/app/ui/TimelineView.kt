@@ -122,14 +122,20 @@ fun TimelineView(
 
         fun xOf(ms: Long) = half + ms / 1000f * pxPerSec
 
-        // Follow the player while it plays (and when edits move the playhead).
+        // Follow the player while it plays (and when edits move the playhead),
+        // unless the person is scrolling or flinging the timeline themselves.
+        val programmatic = remember { booleanArrayOf(false) }
         LaunchedEffect(positionMs, pxPerSec, playing) {
-            if (!dragged) scroll.scrollTo((positionMs / 1000f * pxPerSec).roundToInt())
+            if (scroll.isScrollInProgress && !programmatic[0]) return@LaunchedEffect
+            programmatic[0] = true
+            scroll.scrollTo((positionMs / 1000f * pxPerSec).roundToInt())
+            programmatic[0] = false
         }
-        // Scrubbing: the person drags the timeline, the preview follows.
+        // Scrubbing: the person drags or flings the timeline, the preview follows.
+        val pps by rememberUpdatedState(pxPerSec)
         LaunchedEffect(Unit) {
-            snapshotFlow { scroll.value to scroll.isScrollInProgress }.collectLatest { (v, moving) ->
-                if (moving && dragged) onScrub((v / pxPerSec * 1000).roundToLong())
+            snapshotFlow { scroll.value }.collectLatest { v ->
+                if (scroll.isScrollInProgress && !programmatic[0]) onScrub((v / pps * 1000).roundToLong())
             }
         }
         LaunchedEffect(dragged) { if (dragged) onUserScrollStart() }
