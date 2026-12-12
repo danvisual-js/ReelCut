@@ -12,7 +12,6 @@ import android.text.TextPaint
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlaySettings
-import androidx.media3.effect.StaticOverlaySettings
 import com.reelcut.app.Caption
 import com.reelcut.app.CaptionStyle
 import kotlin.math.ceil
@@ -73,7 +72,7 @@ class CaptionOverlay(
 ) : BitmapOverlay() {
     private var lastIndex = -2
     private var lastBitmap: Bitmap = TextArt.blank
-    private val settings = StaticOverlaySettings.Builder()
+    private val settings = OverlaySettings.Builder()
         // Lower third, but clear of the buttons Reels/TikTok draw at the very bottom.
         .setBackgroundFrameAnchor(0f, if (videoHeight > videoWidth) -0.42f else -0.7f)
         .build()
@@ -127,7 +126,7 @@ class TitleOverlay(
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
         val t = presentationTimeUs / 1_000_000f
         val alpha = min(1f, min(t / 0.3f, (seconds - t) / 0.4f)).coerceIn(0f, 1f)
-        return StaticOverlaySettings.Builder()
+        return OverlaySettings.Builder()
             .setBackgroundFrameAnchor(0f, 0.15f)
             .setAlphaScale(alpha)
             .build()
