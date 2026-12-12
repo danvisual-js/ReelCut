@@ -365,6 +365,3 @@ private fun ClipSheet(ed: EditorController, p: Project) {
     }
     LabeledSlider("Clip volume ${(c.volume * 100).toInt()}%", c.volume) { v -> ed.setClipVolume(v) }
 }
-
-@Suppress("unused")
-private fun ColumnScope.spacer() = Spacer(Modifier.height(4.dp))
