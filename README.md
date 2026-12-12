@@ -5,7 +5,7 @@ no server, no upload, no subscription.
 
 ## What it does
 
-- **Merge** any number of clips in the order you choose
+- **Merge** any number of clips in the order you choose, from your gallery, Google Drive / Dropbox / OneDrive (via the file picker), or a link
 - **Auto-cut** pauses (talking videos) or "dead moments" (quiet *and* still)
 - **Reframe** to 9:16, 1:1, 4:5, 16:9 or keep the original shape (up to 1080p)
 - **Captions** written on-device by Whisper, which you can edit before rendering

@@ -18,6 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import com.reelcut.app.captions.Transcriber
 import com.reelcut.app.captions.WhisperNative
 import com.reelcut.app.media.Analyzer
+import com.reelcut.app.media.Importer
 import com.reelcut.app.media.Renderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,19 +47,57 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Clip list -------------------------------------------------------
 
+    /** Adds clips from the gallery or any file/cloud app; cloud files are copied to the phone first. */
     fun addClips(uris: List<Uri>) {
-        viewModelScope.launch {
-            for (uri in uris) {
-                val clip = withContext(Dispatchers.IO) { runCatching { probe(uri) }.getOrNull() }
-                if (clip == null) {
-                    stage = Stage.Failed("Couldn't read one of the videos. It may be a format this phone can't decode.")
-                    continue
+        job = viewModelScope.launch {
+            try {
+                uris.forEachIndexed { i, uri ->
+                    val local = if (Importer.isLocal(uri)) uri else {
+                        val (name, _) = Importer.nameAndSize(context, uri)
+                        val step = if (uris.size > 1) "Copying from the cloud (${i + 1}/${uris.size})" else "Copying from the cloud"
+                        stage = Stage.Working(step, 0f, name)
+                        val file = work { cancelled ->
+                            Importer.copyToPhone(context, uri, cancelled) { p -> post { stage = Stage.Working(step, p, name) } }
+                        }
+                        Uri.fromFile(file)
+                    }
+                    addProbed(local, nameOverride = if (local != uri) Importer.nameAndSize(context, uri).first else null)
                 }
-                clips += clip
-                launch(Dispatchers.IO) {
-                    thumbnail(uri)?.let { withContext(Dispatchers.Main) { thumbnails[uri] = it } }
-                }
+                if (stage is Stage.Working) stage = Stage.Editing
+            } catch (e: CancellationException) {
+                stage = Stage.Editing
+            } catch (e: Throwable) {
+                stage = Stage.Failed(friendly(e))
             }
+        }
+    }
+
+    /** Downloads a video from a link (a public Google Drive link or any direct file URL). */
+    fun addFromLink(link: String) {
+        job = viewModelScope.launch {
+            try {
+                stage = Stage.Working("Downloading video", null, link.take(60))
+                val file = work { cancelled ->
+                    Importer.download(context, link, cancelled) { p ->
+                        post { stage = Stage.Working("Downloading video", p, link.take(60)) }
+                    }
+                }
+                addProbed(Uri.fromFile(file), null)
+                stage = Stage.Editing
+            } catch (e: CancellationException) {
+                stage = Stage.Editing
+            } catch (e: Throwable) {
+                stage = Stage.Failed(friendly(e))
+            }
+        }
+    }
+
+    private suspend fun addProbed(uri: Uri, nameOverride: String?) {
+        val clip = withContext(Dispatchers.IO) { runCatching { probe(uri) }.getOrNull() }
+            ?: throw IllegalStateException("Couldn't read one of the videos. It may be a format this phone can't decode.")
+        clips += if (nameOverride != null) clip.copy(name = nameOverride) else clip
+        viewModelScope.launch(Dispatchers.IO) {
+            thumbnail(uri)?.let { withContext(Dispatchers.Main) { thumbnails[uri] = it } }
         }
     }
 
@@ -69,6 +108,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun remove(index: Int) {
         clips.removeAt(index)
+        cleanImports()
+    }
+
+    private fun cleanImports() {
+        val keep = clips.mapNotNull { if (it.uri.scheme == "file") it.uri.path else null }.toSet()
+        Importer.cleanUp(context, keep)
     }
 
     fun setMusic(uri: Uri?) {
@@ -194,6 +239,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun startOver() {
         clips.clear()
         thumbnails.clear()
+        cleanImports()
         settings = Settings(
             cutMode = settings.cutMode, cutStrength = settings.cutStrength, format = settings.format,
             captions = settings.captions, captionStyle = settings.captionStyle, captionLanguage = settings.captionLanguage,
@@ -239,13 +285,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }.getOrNull()
 
-    private fun displayName(uri: Uri): String = runCatching {
+    private fun displayName(uri: Uri): String = if (uri.scheme == "file") uri.lastPathSegment ?: "video" else runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
     }.getOrNull() ?: uri.lastPathSegment ?: "video"
 
-    private fun size(uri: Uri): Long = runCatching {
+    private fun size(uri: Uri): Long = if (uri.scheme == "file") java.io.File(uri.path!!).length() else runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
             if (it.moveToFirst()) it.getLong(0) else 0L
         }
@@ -272,8 +318,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return when {
             msg.contains("ENOSPC", true) || msg.contains("No space", true) ->
                 "Your phone ran out of storage while rendering. Free up some space and try again."
-            e is java.io.IOException && msg.contains("HTTP", true) ->
-                "$msg. Check your internet connection; it's only needed once."
+            e is java.net.UnknownHostException || e is java.net.SocketTimeoutException ->
+                "Couldn't reach the internet. Check your connection and try again."
+            e is java.io.IOException || e is IllegalStateException -> msg
             else -> "Something went wrong: $msg"
         }
     }

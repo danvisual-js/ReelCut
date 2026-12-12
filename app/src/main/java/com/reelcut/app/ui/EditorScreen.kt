@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,11 +25,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -42,7 +46,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +82,12 @@ fun EditorScreen(vm: EditorViewModel) {
     val pickVideos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) {
         if (it.isNotEmpty()) vm.addClips(it)
     }
+    // Android's file picker lists Google Drive, Dropbox, OneDrive, etc. when those apps are installed.
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        if (it.isNotEmpty()) vm.addClips(it)
+    }
+    var showLinkDialog by remember { mutableStateOf(false) }
+    if (showLinkDialog) LinkDialog(onDismiss = { showLinkDialog = false }) { showLinkDialog = false; vm.addFromLink(it) }
     val pickMusic = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) vm.setMusic(it)
     }
@@ -86,7 +101,7 @@ fun EditorScreen(vm: EditorViewModel) {
             Text("ReelCut", fontSize = 28.sp, fontWeight = FontWeight.Black)
 
             // Clips
-            Section("Clips", if (vm.clips.isEmpty()) "Add videos in the order they should play" else
+            Section("Clips", if (vm.clips.isEmpty()) "Add videos from your gallery, Google Drive or a link" else
                 "${vm.clips.size} clip${if (vm.clips.size > 1) "s" else ""} · ${formatTime(vm.clips.sumOf { it.durationMs })}") {
                 vm.clips.forEachIndexed { i, clip ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -114,11 +129,28 @@ fun EditorScreen(vm: EditorViewModel) {
                         IconButton(onClick = { vm.remove(i) }) { Icon(Icons.Default.Close, "Remove") }
                     }
                 }
-                OutlinedButton(
-                    onClick = { pickVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Add, null); Spacer(Modifier.width(6.dp)); Text("Add videos")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { pickVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Gallery")
+                    }
+                    OutlinedButton(
+                        onClick = { pickFiles.launch(arrayOf("video/*")) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Icon(Icons.Default.Cloud, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Drive & files")
+                    }
+                    OutlinedButton(
+                        onClick = { showLinkDialog = true },
+                        modifier = Modifier.weight(0.7f),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Icon(Icons.Default.Link, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Link")
+                    }
                 }
             }
 
@@ -226,6 +258,28 @@ private fun Section(
             content()
         }
     }
+}
+
+@Composable
+private fun LinkDialog(onDismiss: () -> Unit, onAdd: (String) -> Unit) {
+    var link by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add from a link") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Paste a Google Drive share link (shared as \"Anyone with the link\") or a direct link to a video file on your server.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(link, { link = it }, placeholder = { Text("https://…") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onAdd(link) }, enabled = link.startsWith("http")) { Text("Download") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
