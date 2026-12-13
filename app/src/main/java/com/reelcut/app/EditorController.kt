@@ -209,10 +209,10 @@ class EditorController(private val app: App, val projectId: String, private val 
         val pl = plan.value ?: return
         val (index, srcMs) = Timeline.locate(pl, position.value) ?: return
         editClips { p ->
-            val c = p.clips.getOrNull(index) ?: return@edit p
-            val asset = p.asset(c.assetId) ?: return@edit p
+            val c = p.clips.getOrNull(index) ?: return@editClips p
+            val asset = p.asset(c.assetId) ?: return@editClips p
             val end = if (c.trimEndMs > 0) c.trimEndMs else asset.durationMs
-            if (srcMs - c.trimStartMs < 200 || end - srcMs < 200) return@edit p
+            if (srcMs - c.trimStartMs < 200 || end - srcMs < 200) return@editClips p
             val first = c.copy(trimEndMs = srcMs)
             val second = c.copy(id = com.reelcut.app.model.newId(), trimStartMs = srcMs, isHook = false)
             p.copy(clips = p.clips.toMutableList().apply { set(index, first); add(index + 1, second) })
@@ -221,8 +221,8 @@ class EditorController(private val app: App, val projectId: String, private val 
     }
 
     fun trim(index: Int, startMs: Long? = null, endMs: Long? = null) = editClips { p ->
-        val c = p.clips.getOrNull(index) ?: return@edit p
-        val asset = p.asset(c.assetId) ?: return@edit p
+        val c = p.clips.getOrNull(index) ?: return@editClips p
+        val asset = p.asset(c.assetId) ?: return@editClips p
         val curEnd = if (c.trimEndMs > 0) c.trimEndMs else asset.durationMs
         val s = (startMs ?: c.trimStartMs).coerceIn(0, curEnd - 300)
         val e = (endMs ?: curEnd).coerceIn(s + 300, asset.durationMs)
