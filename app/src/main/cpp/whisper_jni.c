@@ -88,7 +88,8 @@ Java_com_reelcut_app_captions_WhisperNative_transcribe(
     p.print_special = false;
     p.print_timestamps = false;
     p.translate = false;
-    p.no_context = true;
+    // Let each 30 s window see what came before: fewer misheard words at the seams.
+    p.no_context = false;
     p.language = lang;
     // Short, word-aligned segments make good on-screen captions.
     p.token_timestamps = true;

@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,16 +76,16 @@ private val languages = listOf(
 
 @UnstableApi
 @Composable
-fun ToolSheet(vm: AppViewModel, ed: EditorController, p: Project, plan: Plan?, tool: Tool) {
+fun ToolSheet(vm: AppViewModel, ed: EditorController, p: Project, plan: Plan?, tool: Tool, positionMs: Long) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         when (tool) {
-            Tool.PLATFORM -> PlatformSheet(ed, p)
+            Tool.PLATFORM -> PlatformSheet(ed, p, plan)
             Tool.AI -> AiSheet(vm, ed, p, plan)
             Tool.TEMPLATES -> TemplatesSheet(ed, p)
-            Tool.CAPTIONS -> CaptionsSheet(ed, p, plan)
+            Tool.CAPTIONS -> CaptionsSheet(ed, p, plan, positionMs)
             Tool.TEXT -> TextSheet(ed, p)
             Tool.AUDIO -> AudioSheet(vm, ed, p)
             Tool.CUTS -> CutsSheet(ed, p)
@@ -95,12 +96,27 @@ fun ToolSheet(vm: AppViewModel, ed: EditorController, p: Project, plan: Plan?, t
     }
 }
 
+@UnstableApi
 @Composable
-private fun PlatformSheet(ed: EditorController, p: Project) {
-    Platforms.all.forEach { pl ->
-        OptionRow(pl.name, pl.spec, pl.id == p.platform, if (pl.id == p.platform) "SELECTED" else null) { ed.setPlatform(pl.id) }
+private fun PlatformSheet(ed: EditorController, p: Project, plan: Plan?) {
+    val pl = p.platformPreset
+    val dur = plan?.durationMs ?: 0
+    // What choosing this platform did, and what else it suggests.
+    Column(Modifier.fillMaxWidth().background(C.GreenDim).border(1.dp, C.GreenLine, Square).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("${pl.name}: ${p.aspect.label} frame", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text(
+            if (pl.targetSec > 0) "Your edit is ${formatTime(dur)}. ${pl.name} works best around ${formatTime(pl.targetSec * 1000L)}."
+            else "Your edit is ${formatTime(dur)}. ${pl.name} suits full-length videos; only pauses are cut.",
+            color = C.Muted, fontSize = 12.sp,
+        )
+        if (pl.targetSec > 0 && dur > pl.targetSec * 1000L + 3000) {
+            if (p.ai.trimToTarget) Text("Trimmed to the best moments for ${pl.name}.", color = C.GreenBright, fontSize = 12.sp)
+            else PrimaryButton("Trim to ${formatTime(pl.targetSec * 1000L)} with the best moments", Modifier.fillMaxWidth()) { ed.trimForPlatform() }
+        }
     }
-    Text("Sets the shape, target length and AI suggestions. Change it any time.", color = C.Muted, fontSize = 11.sp)
+    Platforms.all.forEach { x ->
+        OptionRow("${x.name} · ${x.aspect.label}", x.spec, x.id == p.platform, if (x.id == p.platform) "SELECTED" else null) { ed.setPlatform(x.id) }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -166,14 +182,46 @@ private fun TemplatesSheet(ed: EditorController, p: Project) {
     Text("A template sets pacing, transitions and caption style, and suggests a matching free song under Audio. Everything stays editable.", color = C.Muted, fontSize = 11.sp)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@UnstableApi
 @Composable
-private fun CaptionsSheet(ed: EditorController, p: Project, plan: Plan?) {
+private fun CaptionsSheet(ed: EditorController, p: Project, plan: Plan?, positionMs: Long) {
+    val context = LocalContext.current
+    var quality by remember { mutableStateOf(com.reelcut.app.captions.CaptionQuality.ACCURATE) }
+    val missingMs = remember(plan, p.captionLanguage) { ed.untranscribedMs() }
+    val caps = plan?.captions.orEmpty()
+
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Show captions", Modifier.weight(1f), fontWeight = FontWeight.Medium)
         Switch(p.captionsOn, { ed.setCaptionsOn(it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Green))
     }
-    if (!p.captionsOn) return
+    if (!p.captionsOn && caps.isEmpty() && missingMs == 0L) return
+
+    // Generating: only what's in the edit and not done yet.
+    if (missingMs > 1000) {
+        Column(Modifier.fillMaxWidth().background(C.Panel).border(1.dp, C.Line, Square).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (caps.isEmpty()) "Generate captions" else "Some parts of your edit have no captions yet", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text("Language: pick it rather than Auto for the best accuracy.", color = C.Muted, fontSize = 11.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                languages.forEach { (code, name) -> Chip(name, p.captionLanguage == code) { ed.setCaptionLanguage(code) } }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.reelcut.app.captions.CaptionQuality.entries.forEach { q ->
+                    val ready = com.reelcut.app.captions.Transcriber.isModelReady(context, q)
+                    Chip("${q.label}${if (ready) "" else " · ${q.sizeLabel}"}", quality == q, Modifier.weight(1f)) { quality = q }
+                }
+            }
+            val estSec = (missingMs / 60_000f * quality.secondsPerMinute).toInt().coerceAtLeast(5)
+            Text(
+                "${formatTime(missingMs)} of your edit to transcribe · about ${if (estSec < 90) "$estSec s" else "${estSec / 60} min"} on this phone" +
+                    if (!com.reelcut.app.captions.Transcriber.isModelReady(context, quality)) " plus a one-time ${quality.sizeLabel} download" else "",
+                color = C.Muted, fontSize = 11.sp,
+            )
+            PrimaryButton(if (caps.isEmpty()) "Generate captions" else "Caption the new parts", Modifier.fillMaxWidth()) { ed.generateCaptions(quality) }
+        }
+    }
+    if (caps.isEmpty()) return
+
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         CaptionStyle.entries.forEach { s -> Chip(s.label, p.captionStyle == s) { ed.edit { it.copy(captionStyle = s) } } }
     }
@@ -181,20 +229,23 @@ private fun CaptionsSheet(ed: EditorController, p: Project, plan: Plan?) {
         "Position: " + when { p.captionY < 0.35f -> "top"; p.captionY < 0.6f -> "middle"; else -> "lower third" },
         p.captionY, 0.08f..0.92f,
     ) { v -> ed.edit { it.copy(captionY = v) } }
-    SectionLabel("Language")
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        languages.forEach { (code, name) -> Chip(name, p.captionLanguage == code) { ed.setCaptionLanguage(code) } }
-    }
+
     var editing by remember { mutableStateOf<com.reelcut.app.model.OutCaption?>(null) }
-    val caps = plan?.captions.orEmpty()
-    if (caps.isEmpty()) Text("Captions are being written on your phone. They appear on the timeline when ready.", color = C.Muted, fontSize = 12.sp)
-    else Text("Tap a line to fix a word. Clear it to hide that line.", color = C.Muted, fontSize = 11.sp)
+    Text("The line playing now is highlighted. Tap a line to jump there and fix a word.", color = C.Muted, fontSize = 11.sp)
     caps.forEach { c ->
+        val active = positionMs >= c.startMs && positionMs < c.endMs
+        val requester = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+        LaunchedEffect(active) { if (active) requester.bringIntoView() }
         Row(
-            Modifier.fillMaxWidth().background(C.Panel).clickable { editing = c; ed.seek(c.startMs) }.padding(horizontal = 8.dp, vertical = 7.dp),
+            Modifier.fillMaxWidth()
+                .then(Modifier.bringIntoViewRequester(requester))
+                .background(if (active) C.GreenDim else C.Panel)
+                .border(1.dp, if (active) C.GreenLine else C.Panel, Square)
+                .clickable { ed.seek(c.startMs); editing = c }
+                .padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(formatTime(c.startMs), Modifier.width(40.dp), color = C.Muted, fontSize = 11.sp)
+            Text(formatTime(c.startMs), Modifier.width(40.dp), color = if (active) C.GreenBright else C.Muted, fontSize = 11.sp)
             Text(c.text, Modifier.weight(1f), fontSize = 13.sp)
         }
     }
@@ -326,7 +377,7 @@ private fun MusicEditSheet(ed: EditorController, p: Project) {
 @Composable
 private fun CutsSheet(ed: EditorController, p: Project) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        CutMode.entries.forEach { m -> Chip(m.label, p.cutMode == m, Modifier.weight(1f)) { ed.edit { it.copy(cutMode = m) } } }
+        CutMode.entries.forEach { m -> Chip(m.label, p.cutMode == m, Modifier.weight(1f)) { ed.setCutMode(m) } }
     }
     Text(
         when (p.cutMode) {

@@ -202,7 +202,7 @@ fun SettingsScreen(vm: AppViewModel) {
     val context = LocalContext.current
     var key by remember { mutableStateOf(prefs.claudeKey) }
     var accounts by remember { mutableStateOf(prefs.driveAccounts) }
-    var modelReady by remember { mutableStateOf(Transcriber.isModelReady(context)) }
+    var models by remember { mutableStateOf(com.reelcut.app.captions.CaptionQuality.entries.filter { Transcriber.isModelReady(context, it) }) }
     Column(Modifier.fillMaxSize()) {
         TopBar("Settings", onBack = { vm.back() })
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -227,8 +227,11 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
             SectionLabel("Captions")
-            Text(if (modelReady) "Speech model downloaded (57 MB). Captions work offline." else "The speech model downloads the first time you use captions (57 MB).", color = C.Muted, fontSize = 12.sp)
-            if (modelReady) SecondaryButton("Delete speech model") { Transcriber.modelFile(context).delete(); modelReady = false }
+            Text(
+                if (models.isEmpty()) "A speech model downloads the first time you generate captions." else "Downloaded: " + models.joinToString { "${it.label} (${it.sizeLabel})" } + ". Captions work offline.",
+                color = C.Muted, fontSize = 12.sp,
+            )
+            models.forEach { q -> SecondaryButton("Delete ${q.label.lowercase()} model") { Transcriber.modelFile(context, q).delete(); models = models - q } }
             SectionLabel("About")
             Text("ReelCut ${runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""}. Everything is edited on your phone.", color = C.Muted, fontSize = 12.sp)
         }

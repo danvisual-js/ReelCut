@@ -123,7 +123,8 @@ class WorkService : Service() {
         when (job) {
             is DownloadJob -> download(job, cancelled, progress)
             is AnalyzeJob -> analyze(job, cancelled, progress)
-            is TranscribeJob -> transcribe(job, cancelled, progress)
+            is MotionJob -> motion(job, cancelled, progress)
+            is CaptionsJob -> captions(job, cancelled, progress)
             is MusicJob -> music(job, cancelled)
             is ExportJob -> export(job, progress)
         }
@@ -162,42 +163,105 @@ class WorkService : Service() {
         Jobs.enqueue(this, AnalyzeJob(job.projectId, asset.id, asset.name))
     }
 
+    /** Only what editing needs right away: loudness, for finding pauses. Seconds, not minutes. */
     private suspend fun analyze(job: AnalyzeJob, cancelled: () -> Boolean, progress: (Float) -> Unit) {
         val project = app.repo.get(job.projectId) ?: return
         val asset = project.asset(job.assetId)?.takeIf { it.ready } ?: return
         val existing = app.repo.analysis(asset.id)
-        if (existing == null || existing.loudness.isEmpty() && existing.motion.isEmpty()) {
-            val a = withContext(Dispatchers.Default) { Measure.analyze(this@WorkService, Uri.parse(asset.uri), asset.durationMs, cancelled, progress) }
-            app.repo.updateAnalysis(asset.id) { it.copy(loudness = a.loudness, motion = a.motion) }
+        if (existing == null || (existing.loudness.isEmpty() && asset.hasAudio)) {
+            val loud = withContext(Dispatchers.Default) {
+                Measure.loudness(this@WorkService, Uri.parse(asset.uri), asset.durationMs, cancelled, progress)
+            }
+            app.repo.updateAnalysis(asset.id) { it.copy(loudness = loud) }
         }
-        if (project.captionsOn && asset.hasAudio && app.repo.analysis(asset.id)?.words == null) {
-            Jobs.enqueue(this, TranscribeJob(job.projectId, asset.id, asset.name))
+        if (project.cutMode == com.reelcut.app.model.CutMode.DEAD && app.repo.analysis(asset.id)?.motion.isNullOrEmpty()) {
+            Jobs.enqueue(this, MotionJob(job.projectId, asset.id, asset.name))
         }
     }
 
-    private suspend fun transcribe(job: TranscribeJob, cancelled: () -> Boolean, progress: (Float) -> Unit) {
+    private suspend fun motion(job: MotionJob, cancelled: () -> Boolean, progress: (Float) -> Unit) {
+        val asset = app.repo.get(job.projectId)?.asset(job.assetId)?.takeIf { it.ready } ?: return
+        if (!app.repo.analysis(asset.id)?.motion.isNullOrEmpty()) return
+        val m = withContext(Dispatchers.Default) { Measure.motion(this@WorkService, Uri.parse(asset.uri), asset.durationMs, cancelled, progress) }
+        app.repo.updateAnalysis(asset.id) { it.copy(motion = m) }
+    }
+
+    /**
+     * Transcribes only the parts of the source videos that are in the edit and
+     * haven't been transcribed yet, as one stream so Whisper keeps context.
+     */
+    private suspend fun captions(job: CaptionsJob, cancelled: () -> Boolean, progress: (Float) -> Unit) {
         val project = app.repo.get(job.projectId) ?: return
-        val asset = project.asset(job.assetId)?.takeIf { it.ready } ?: return
-        val existing = app.repo.analysis(asset.id)
-        if (existing?.words != null && existing.transcribeLanguage == project.captionLanguage) return
-        if (!Transcriber.isModelReady(this)) {
-            Jobs.set(job.key) { it.copy(detail = "Downloading the caption model (one time, 57 MB)") }
-            withContext(Dispatchers.IO) { Transcriber.ensureModel(this@WorkService, cancelled) { p -> progress(p * 0.2f) } }
+        val q = job.quality
+        if (!Transcriber.isModelReady(this, q)) {
+            Jobs.set(job.key) { it.copy(detail = "Downloading the ${q.label.lowercase()} speech model (one time, ${q.sizeLabel})") }
+            withContext(Dispatchers.IO) { Transcriber.ensureModel(this@WorkService, q, cancelled) { p -> progress(p * 0.15f) } }
         }
-        Jobs.set(job.key) { it.copy(detail = "Listening") }
-        val audio = withContext(Dispatchers.Default) { Transcriber.loadAudio(this@WorkService, Uri.parse(asset.uri), cancelled) }
+        app.repo.warm(project.assets.map { it.id })
+        val lang = project.captionLanguage
+        val plan = Timeline.plan(project, app.repo.analyses.value)
+
+        data class Part(val assetId: String, val uri: String, val start: Long, val end: Long, var offsetMs: Long = 0)
+        val wanted = plan.pieces.groupBy { it.assetId }.flatMap { (assetId, pieces) ->
+            val a = app.repo.analysis(assetId)
+            val covered = if (a?.transcribeLanguage == lang) a.transcribed else emptyList()
+            val asset = project.asset(assetId) ?: return@flatMap emptyList()
+            val ranges = Timeline.merge(pieces.map { com.reelcut.app.model.Span((it.srcStartMs - 300).coerceAtLeast(0), (it.srcEndMs + 300).coerceAtMost(asset.durationMs)) }, 800)
+            Timeline.subtract(ranges, covered).filter { it.lengthMs >= 400 }.map { Part(assetId, asset.uri, it.startMs, it.endMs) }
+        }
+        if (wanted.isEmpty()) return
+
+        Jobs.set(job.key) { it.copy(detail = "Reading the audio") }
+        val audio = com.reelcut.app.media.FloatList(1 shl 20)
+        val gap = FloatArray(6400) // 0.4 s of silence between parts
+        val total = wanted.sumOf { it.end - it.start }.coerceAtLeast(1)
+        var done = 0L
+        withContext(Dispatchers.Default) {
+            for (part in wanted) {
+                part.offsetMs = audio.size / 16L
+                Transcriber.loadAudio(this@WorkService, Uri.parse(part.uri), part.start, part.end, audio, cancelled)
+                for (v in gap) audio.add(v)
+                done += part.end - part.start
+                progress(0.15f + 0.15f * done / total)
+            }
+        }
+        Jobs.set(job.key) { it.copy(detail = "Listening (${formatMinutes(total)} of speech)") }
         val poll = scope.launch {
-            while (isActive) { progress(0.2f + com.reelcut.app.captions.WhisperNative.progress() / 125f); delay(700) }
+            while (isActive) { progress(0.3f + com.reelcut.app.captions.WhisperNative.progress() / 100f * 0.7f); delay(600) }
         }
-        val captions = try {
-            withContext(Dispatchers.Default) { Transcriber.transcribe(this@WorkService, audio, project.captionLanguage) }
+        val words = try {
+            withContext(Dispatchers.Default) { Transcriber.transcribe(this@WorkService, q, audio.toArray(), lang) }
         } finally {
             poll.cancel()
         }
-        app.repo.updateAnalysis(asset.id) { a ->
-            a.copy(words = captions, transcribeLanguage = project.captionLanguage)
+
+        // Map each line back to its source video and time.
+        val byAsset = HashMap<String, MutableList<com.reelcut.app.model.Words>>()
+        for (w in words) {
+            val part = wanted.lastOrNull { w.startMs >= it.offsetMs } ?: continue
+            val len = part.end - part.start
+            val rel = w.startMs - part.offsetMs
+            if (rel >= len) continue // inside a silence gap
+            val s = part.start + rel
+            val e = (part.start + (w.endMs - part.offsetMs)).coerceAtMost(part.end)
+            byAsset.getOrPut(part.assetId) { ArrayList() } += com.reelcut.app.model.Words(s, maxOf(e, s + 300), w.text)
+        }
+        for ((assetId, parts) in wanted.groupBy { it.assetId }) {
+            val newRanges = parts.map { com.reelcut.app.model.Span(it.start, it.end) }
+            val fresh = byAsset[assetId].orEmpty()
+            app.repo.updateAnalysis(assetId) { a ->
+                val same = a.transcribeLanguage == lang
+                val kept = if (same) a.words.orEmpty().filter { w -> newRanges.none { r -> w.startMs < r.endMs && w.endMs > r.startMs } } else emptyList()
+                a.copy(
+                    words = (kept + fresh).sortedBy { it.startMs },
+                    transcribed = Timeline.merge((if (same) a.transcribed else emptyList()) + newRanges, 0),
+                    transcribeLanguage = lang,
+                )
+            }
         }
     }
+
+    private fun formatMinutes(ms: Long) = if (ms < 60_000) "${ms / 1000} s" else "${ms / 60_000} min"
 
     private suspend fun music(job: MusicJob, cancelled: () -> Boolean) {
         val m = app.repo.get(job.projectId)?.music ?: return

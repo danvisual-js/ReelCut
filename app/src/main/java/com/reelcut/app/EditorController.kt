@@ -1,24 +1,22 @@
 package com.reelcut.app
 
-import android.view.SurfaceView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.transformer.CompositionPlayer
 import com.reelcut.app.ai.Claude
 import com.reelcut.app.ai.ClaudeAdvice
 import com.reelcut.app.ai.Suggestions
-import com.reelcut.app.media.CompositionFactory
+import com.reelcut.app.media.PreviewEngine
+import com.reelcut.app.captions.CaptionQuality
 import com.reelcut.app.model.Plan
 import com.reelcut.app.model.Project
 import com.reelcut.app.model.Templates
 import com.reelcut.app.model.Timeline
 import com.reelcut.app.work.Jobs
 import com.reelcut.app.work.MusicJob
-import com.reelcut.app.work.TranscribeJob
+import com.reelcut.app.work.CaptionsJob
+import com.reelcut.app.work.MotionJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -79,91 +77,68 @@ class EditorController(private val app: App, val projectId: String, private val 
 
     // ---- Preview ---------------------------------------------------------
 
-    val player: CompositionPlayer = CompositionPlayer.Builder(app).build().apply {
-        repeatMode = Player.REPEAT_MODE_ALL
-        addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
-            override fun onPlayerError(e: PlaybackException) { previewError = "Preview problem: ${e.errorCodeName}" }
-        })
-    }
+    val engine = PreviewEngine(app)
     var playing by mutableStateOf(false)
         private set
     var previewError by mutableStateOf<String?>(null)
+    var videoW by mutableStateOf(0)
+        private set
+    var videoH by mutableStateOf(0)
+        private set
+    /** Zoom of the clip under the playhead (punch-in template). */
+    var zoom by mutableStateOf(1f)
+        private set
     val position = MutableStateFlow(0L)
     private var ticker: Job? = null
-    private var surface: SurfaceView? = null
 
     init {
         repo.warm(project.value?.assets?.map { it.id }.orEmpty())
+        engine.onError = { previewError = it }
+        engine.onPlayingChanged = { playing = it }
+        engine.onVideoSize = { v -> if (v.width > 0) { videoW = v.width; videoH = v.height } }
         scope.launch {
-            plan.filterNotNull().map { it to project.value }.distinctUntilChanged().debounce(250).collect { (pl, p) ->
-                if (p != null) rebuildPreview(p, pl)
+            plan.filterNotNull().map { it to project.value }.distinctUntilChanged().debounce(150).collect { (pl, p) ->
+                if (p != null) {
+                    previewError = null
+                    runCatching { engine.load(p, pl, position.value) }.onFailure { previewError = it.message }
+                }
             }
         }
         ticker = scope.launch {
             while (true) {
-                if (playing) position.value = player.currentPosition
-                delay(33)
+                if (engine.isPlaying) {
+                    position.value = engine.outPositionMs
+                    engine.tick()
+                }
+                zoom = engine.currentPiece?.zoom ?: 1f
+                delay(40)
             }
         }
         project.value?.music?.let { m -> if (m.beatsMs.isEmpty() && m.uri.isNotEmpty()) Jobs.enqueue(app, MusicJob(projectId)) }
     }
 
-    private fun rebuildPreview(p: Project, pl: Plan) {
-        if (pl.pieces.isEmpty()) { player.stop(); return }
-        try {
-            val out = CompositionFactory.build(p, pl, shortSide = 720)
-            val at = position.value.coerceIn(0, (pl.durationMs - 1).coerceAtLeast(0))
-            val wasPlaying = player.playWhenReady
-            player.setComposition(out.composition, at)
-            player.prepare()
-            player.playWhenReady = wasPlaying
-            previewError = null
-        } catch (e: Throwable) {
-            previewError = e.message
-        }
-    }
+    fun togglePlay() { if (engine.isPlaying) engine.pause() else engine.play() }
 
-    fun attach(view: SurfaceView) {
-        if (surface === view) return
-        surface = view
-        player.setVideoSurfaceView(view)
-    }
+    fun pause() = engine.pause()
 
-    fun detach(view: SurfaceView) {
-        if (surface === view) { player.clearVideoSurfaceView(view); surface = null }
-    }
+    private var scrubbing = false
 
-    fun togglePlay() {
-        if (player.playWhenReady) player.pause() else {
-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-            player.play()
-        }
-    }
-
-    fun pause() { if (player.playWhenReady) player.pause() }
-
-    private var lastSeekAt = 0L
-    private var pendingSeek: Job? = null
-
-    /** Seeks the preview; rapid scrubbing is thinned out so the decoder keeps up. */
-    fun seek(ms: Long) {
+    /** Seeks the preview. While scrubbing it jumps to keyframes; it lands exactly when scrubbing stops. */
+    fun seek(ms: Long, fromScrub: Boolean = false) {
         val d = plan.value?.durationMs ?: 0
         val t = ms.coerceIn(0, (d - 1).coerceAtLeast(0))
         position.value = t
-        val now = System.currentTimeMillis()
-        pendingSeek?.cancel()
-        if (now - lastSeekAt > 90) {
-            lastSeekAt = now
-            player.seekTo(t)
-        } else {
-            pendingSeek = scope.launch { delay(100); lastSeekAt = System.currentTimeMillis(); player.seekTo(position.value) }
-        }
+        if (fromScrub != scrubbing) { scrubbing = fromScrub; engine.setScrubbing(fromScrub) }
+        engine.seekOut(t)
+    }
+
+    fun endScrub() {
+        if (scrubbing) { scrubbing = false; engine.setScrubbing(false); engine.seekOut(position.value) }
     }
 
     fun release() {
         ticker?.cancel()
-        runCatching { player.release() }
+        runCatching { engine.release() }
     }
 
     // ---- Editing -----------------------------------------------------------
@@ -256,29 +231,53 @@ class EditorController(private val app: App, val projectId: String, private val 
 
     // ---- Project-wide actions --------------------------------------------------
 
-    fun setPlatform(id: String) = edit { p ->
-        val preset = com.reelcut.app.model.Platforms.byId(id)
-        p.copy(platform = id, aspectOverride = null, cutStrength = if (p.templateId == null) preset.cutStrength else p.cutStrength)
+    fun setPlatform(id: String) {
+        val wasTrimmed = project.value?.ai?.trimToTarget == true
+        edit { p ->
+            val preset = com.reelcut.app.model.Platforms.byId(id)
+            p.copy(platform = id, aspectOverride = null, cutStrength = if (p.templateId == null) preset.cutStrength else p.cutStrength)
+        }
+        // Keep "trim to length" in step with the new platform's ideal length.
+        if (wasTrimmed) {
+            val p = project.value ?: return
+            scope.launch {
+                val next = withContext(Dispatchers.Default) { Suggestions.trimToTarget(p, repo.analyses.value, p.platformPreset.targetSec) }
+                edit { next.copy(ai = next.ai.copy(trimToTarget = p.platformPreset.targetSec > 0)) }
+            }
+        }
     }
 
-    fun setCaptionsOn(on: Boolean) {
-        edit { it.copy(captionsOn = on) }
-        if (on) transcribeAll()
+    /** Trims to the platform's ideal length if it isn't already. */
+    fun trimForPlatform() { if (project.value?.ai?.trimToTarget != true) toggleTrim() }
+
+    fun setCaptionsOn(on: Boolean) = edit { it.copy(captionsOn = on) }
+
+    fun setCaptionLanguage(lang: String) = edit { it.copy(captionLanguage = lang) }
+
+    /** Parts of the edit that have no captions yet (new clips, a new language). */
+    fun untranscribedMs(): Long {
+        val p = project.value ?: return 0
+        val pl = plan.value ?: return 0
+        return pl.pieces.sumOf { piece ->
+            val a = repo.analyses.value[piece.assetId]
+            val covered = if (a?.transcribeLanguage == p.captionLanguage) a.transcribed else emptyList()
+            Timeline.subtract(listOf(com.reelcut.app.model.Span(piece.srcStartMs, piece.srcEndMs)), covered).sumOf { it.lengthMs }
+        }
     }
 
-    fun setCaptionLanguage(lang: String) {
-        edit { it.copy(captionLanguage = lang) }
-        transcribeAll(force = true)
+    fun generateCaptions(quality: CaptionQuality) {
+        edit { it.copy(captionsOn = true) }
+        pause()
+        Jobs.dismiss("tx:$projectId")
+        Jobs.enqueue(app, CaptionsJob(projectId, quality))
     }
 
-    fun transcribeAll(force: Boolean = false) {
-        val p = project.value ?: return
-        for (a in p.assets) {
-            if (!a.ready || !a.hasAudio) continue
-            val existing = repo.analysis(a.id)
-            if (!force && existing?.words != null && existing.transcribeLanguage == p.captionLanguage) continue
-            if (force) repo.updateAnalysis(a.id) { it.copy(words = null) }
-            Jobs.enqueue(app, TranscribeJob(projectId, a.id, a.name))
+    fun setCutMode(mode: com.reelcut.app.model.CutMode) {
+        edit { it.copy(cutMode = mode) }
+        if (mode == com.reelcut.app.model.CutMode.DEAD) {
+            project.value?.assets?.filter { it.ready && repo.analysis(it.id)?.motion.isNullOrEmpty() }?.forEach {
+                Jobs.enqueue(app, MotionJob(projectId, it.id, it.name))
+            }
         }
     }
 

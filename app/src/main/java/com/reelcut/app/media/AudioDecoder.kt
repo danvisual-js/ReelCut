@@ -20,6 +20,8 @@ object AudioDecoder {
         context: Context,
         uri: Uri,
         isCancelled: () -> Boolean,
+        startUs: Long = 0,
+        endUs: Long = Long.MAX_VALUE,
         onChunk: (samples: FloatArray, count: Int, sampleRate: Int) -> Unit,
     ): Int {
         val extractor = MediaExtractor()
@@ -29,6 +31,7 @@ object AudioDecoder {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: return 0
             extractor.selectTrack(track)
+            if (startUs > 0) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val format = extractor.getTrackFormat(track)
             val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
             codec.configure(format, null, null, 0)
@@ -50,7 +53,7 @@ object AudioDecoder {
                         if (inIndex >= 0) {
                             val buffer = codec.getInputBuffer(inIndex)!!
                             val size = extractor.readSampleData(buffer, 0)
-                            if (size < 0) {
+                            if (size < 0 || extractor.sampleTime > endUs + 200_000) {
                                 codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
@@ -85,7 +88,16 @@ object AudioDecoder {
                                         mono[f] = sum / (channels * 32768f)
                                     }
                                 }
-                                onChunk(mono, frames, rate)
+                                // Keep only the samples inside [startUs, endUs).
+                                val pts = info.presentationTimeUs
+                                val skip = if (pts < startUs) ((startUs - pts) * rate / 1_000_000L).toInt().coerceIn(0, frames) else 0
+                                val stop = if (endUs == Long.MAX_VALUE) frames else
+                                    ((endUs - pts) * rate / 1_000_000L).toInt().coerceIn(0, frames)
+                                if (stop > skip) {
+                                    if (skip > 0) System.arraycopy(mono, skip, mono, 0, stop - skip)
+                                    onChunk(mono, stop - skip, rate)
+                                }
+                                if (pts >= endUs) outputDone = true
                             }
                             codec.releaseOutputBuffer(outIndex, false)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
@@ -107,6 +119,40 @@ object AudioDecoder {
         } finally {
             extractor.release()
         }
+    }
+}
+
+/**
+ * Low-pass filter (windowed sinc) applied before downsampling to 16 kHz, so
+ * high frequencies don't fold back as noise that confuses speech recognition.
+ */
+class LowPass(sampleRate: Int, cutoffHz: Float = 7200f, private val taps: Int = 63) {
+    private val kernel = FloatArray(taps).also { k ->
+        val fc = cutoffHz / sampleRate
+        val m = taps - 1
+        var sum = 0f
+        for (i in 0 until taps) {
+            val x = i - m / 2f
+            val sinc = if (x == 0f) 2 * Math.PI * fc else Math.sin(2 * Math.PI * fc * x) / x
+            val window = 0.54 - 0.46 * Math.cos(2 * Math.PI * i / m)
+            k[i] = (sinc * window).toFloat()
+            sum += k[i]
+        }
+        for (i in 0 until taps) k[i] /= sum
+    }
+    private val history = FloatArray(taps)
+    private var out = FloatArray(0)
+
+    fun process(input: FloatArray, count: Int): FloatArray {
+        if (out.size < count) out = FloatArray(count)
+        for (n in 0 until count) {
+            System.arraycopy(history, 1, history, 0, taps - 1)
+            history[taps - 1] = input[n]
+            var acc = 0f
+            for (k in 0 until taps) acc += history[k] * kernel[taps - 1 - k]
+            out[n] = acc
+        }
+        return out
     }
 }
 

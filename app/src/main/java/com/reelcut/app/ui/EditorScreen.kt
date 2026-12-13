@@ -1,6 +1,5 @@
 package com.reelcut.app.ui
 
-import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,7 +54,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -67,7 +65,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import com.reelcut.app.AppViewModel
 import com.reelcut.app.EditorController
@@ -113,14 +110,11 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
         }
 
         // Background work for this project.
-        val mine = jobs.values.filter { it.job.projectId == p.id && (it.status == Status.RUNNING || it.status == Status.QUEUED) && it.job !is com.reelcut.app.work.ExportJob }
         val failed = jobs.values.filter { it.job.projectId == p.id && it.status == Status.FAILED && it.error != "Cancelled" }
-        if (mine.isNotEmpty() || ed.busyText != null) {
-            val top = mine.firstOrNull { it.status == Status.RUNNING } ?: mine.firstOrNull()
+        ed.busyText?.let { t ->
             Column(Modifier.fillMaxWidth().background(C.Panel).padding(horizontal = 12.dp, vertical = 4.dp)) {
-                Text(ed.busyText ?: (top!!.job.label + (if (mine.size > 1) " · ${mine.size - 1} more" else "") + (top.progress?.let { " · ${(it * 100).toInt()}%" } ?: "")),
-                    fontSize = 11.sp, color = C.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                LinearProgressIndicator(progress = { top?.progress ?: 0f }, Modifier.fillMaxWidth().height(2.dp), color = C.GreenBright, trackColor = C.Line)
+                Text(t, fontSize = 11.sp, color = C.Muted)
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = C.GreenBright, trackColor = C.Line)
             }
         }
         failed.firstOrNull()?.let { f ->
@@ -131,17 +125,26 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
             }
         }
 
-        // Preview.
+        // Preview: plays the edit live, with captions and title drawn on top.
         Box(Modifier.fillMaxWidth().weight(0.9f).background(Color.Black), contentAlignment = Alignment.Center) {
             val a = p.aspect
             if (plan?.pieces?.isNotEmpty() == true) {
-                Box(Modifier.fillMaxHeight().aspectRatio(a.w.toFloat() / a.h, matchHeightConstraintsFirst = true)) {
-                    PlayerSurface(ed)
+                Box(Modifier.fillMaxHeight().aspectRatio(a.w.toFloat() / a.h, matchHeightConstraintsFirst = true).clickable { ed.togglePlay() }) {
+                    PreviewView(ed.engine.video, ed.videoW, ed.videoH, ed.zoom, p, plan!!, position, Modifier.fillMaxSize())
                 }
             } else {
                 Text(if (p.clips.isEmpty()) "Add a video to start" else "Getting your videos ready…", color = C.Muted, fontSize = 13.sp)
             }
-            ed.previewError?.let { Text(it, Modifier.align(Alignment.BottomCenter).padding(8.dp), color = C.Danger, fontSize = 11.sp) }
+            ed.previewError?.let { err ->
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xE0201414)).padding(8.dp)) {
+                    Text("Preview problem: $err", color = C.Danger, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Row {
+                        TextButton(onClick = { ed.previewError = null; ed.seek(position) }) { Text("Retry", fontSize = 12.sp) }
+                        TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString("ReelCut preview error: $err")) }) { Text("Copy details", fontSize = 12.sp) }
+                    }
+                }
+            }
         }
 
         // Transport.
@@ -165,7 +168,8 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
                 selectedClip = (ed.selection as? Selection.Clip)?.index,
                 musicSelected = ed.selection == Selection.Music,
                 captionsSelected = ed.tool == Tool.CAPTIONS,
-                onScrub = ed::seek,
+                onScrub = { ed.seek(it, fromScrub = true) },
+                onScrubEnd = ed::endScrub,
                 onUserScrollStart = ed::pause,
                 onSelectClip = ed::selectClip,
                 onSelectMusic = { if (p.music != null) ed.selectMusic() else { ed.deselect(); ed.tool = Tool.AUDIO } },
@@ -201,7 +205,7 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
                     }
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(C.Divider))
-                ToolSheet(vm, ed, p, plan, tool)
+                ToolSheet(vm, ed, p, plan, tool, position)
             }
         }
 
@@ -259,6 +263,8 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
         }
     }
 
+    ProcessingOverlay(vm, p.id)
+
     ed.error?.let { msg ->
         AlertDialog(
             onDismissRequest = { ed.error = null }, containerColor = C.Raised, text = { Text(msg) },
@@ -267,13 +273,50 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
     }
 }
 
+
+/**
+ * While videos are being prepared or captions written, one clear panel shows
+ * the progress instead of live controls that would change what's being processed.
+ */
 @UnstableApi
 @Composable
-private fun PlayerSurface(ed: EditorController) {
-    val holder = remember { arrayOfNulls<SurfaceView>(1) }
-    AndroidView(
-        factory = { ctx -> SurfaceView(ctx).also { holder[0] = it; ed.attach(it) } },
-        modifier = Modifier.fillMaxSize().clickable { ed.togglePlay() },
-    )
-    DisposableEffect(Unit) { onDispose { holder[0]?.let { ed.detach(it) } } }
+private fun ProcessingOverlay(vm: AppViewModel, projectId: String) {
+    val jobs by Jobs.states.collectAsState()
+    val mine = jobs.values.filter {
+        it.job.projectId == projectId && it.job !is com.reelcut.app.work.ExportJob && it.job !is com.reelcut.app.work.MusicJob &&
+            (it.status == Status.RUNNING || it.status == Status.QUEUED)
+    }
+    if (mine.isEmpty()) return
+    val captions = mine.any { it.job is com.reelcut.app.work.CaptionsJob }
+    Box(
+        Modifier.fillMaxSize().background(Color(0xD90B0B0C)).clickable(enabled = true, onClick = {}),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.fillMaxWidth(0.88f).background(C.Raised).border(1.dp, C.Line, Square).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(if (captions) "Writing captions" else "Getting your videos ready", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text(
+                if (captions) "Only the parts in your edit are transcribed. You can leave the app; it keeps going."
+                else "Downloading and measuring audio so auto-cut works. You can leave the app; it keeps going.",
+                color = C.Muted, fontSize = 12.sp,
+            )
+            mine.sortedBy { if (it.status == Status.RUNNING) 0 else 1 }.take(5).forEach { s ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row {
+                        Text(s.job.label, Modifier.weight(1f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (s.status == Status.QUEUED) "Waiting" else s.progress?.let { "${(it * 100).toInt()}%" } ?: "", color = C.Muted, fontSize = 12.sp)
+                    }
+                    LinearProgressIndicator(progress = { s.progress ?: 0f }, Modifier.fillMaxWidth().height(3.dp), color = C.GreenBright, trackColor = C.Line)
+                    if (s.detail.isNotBlank() && s.status == Status.RUNNING) Text(s.detail, color = C.Faint, fontSize = 11.sp)
+                }
+            }
+            if (mine.size > 5) Text("+ ${mine.size - 5} more", color = C.Muted, fontSize = 11.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(1f)) { mine.forEach { Jobs.cancel(it.job.key) } }
+                SecondaryButton("Continue in background", Modifier.weight(1.6f)) { vm.home() }
+            }
+        }
+    }
 }

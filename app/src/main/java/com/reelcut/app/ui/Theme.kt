@@ -75,8 +75,13 @@ fun ReelCutTheme(content: @Composable () -> Unit) {
             onSurfaceVariant = C.Muted,
             outline = C.Line,
         ),
-        content = content,
-    )
+    ) {
+        // Nothing sits on a Material Surface, so set the default text/icon colour explicitly.
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides C.Text,
+            content = content,
+        )
+    }
 }
 
 @Composable

@@ -6,6 +6,7 @@ import com.reelcut.app.model.Words
 import com.reelcut.app.media.AudioDecoder
 import com.reelcut.app.media.FloatList
 import com.reelcut.app.media.Resampler
+import com.reelcut.app.media.LowPass
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -26,27 +27,30 @@ object WhisperNative {
     @JvmStatic external fun cancel()
 }
 
+/** Speech model choice: speed against accuracy. */
+enum class CaptionQuality(val label: String, val file: String, val minBytes: Long, val sizeLabel: String, val secondsPerMinute: Int) {
+    FAST("Fast", "ggml-base-q5_1.bin", 50L shl 20, "57 MB", 8),
+    ACCURATE("Accurate", "ggml-small-q5_1.bin", 150L shl 20, "190 MB", 25),
+}
+
 /**
- * On-device speech-to-text with Whisper. The model (~57 MB) is downloaded once,
- * on first use; after that captions work offline and audio never leaves the phone.
+ * On-device speech-to-text with Whisper. A model is downloaded once, on first
+ * use; after that captions work offline and audio never leaves the phone.
  */
 object Transcriber {
-    private const val MODEL_NAME = "ggml-base-q5_1.bin"
-    private const val MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$MODEL_NAME"
-    private const val MIN_MODEL_BYTES = 50L * 1024 * 1024
-    private const val MAX_SECONDS = 45 * 60
+    private const val BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 
-    fun modelFile(context: Context) = File(File(context.filesDir, "models"), MODEL_NAME)
+    fun modelFile(context: Context, q: CaptionQuality) = File(File(context.filesDir, "models"), q.file)
 
-    fun isModelReady(context: Context) = modelFile(context).length() >= MIN_MODEL_BYTES
+    fun isModelReady(context: Context, q: CaptionQuality) = modelFile(context, q).length() >= q.minBytes
 
     /** Downloads the model if needed, reporting progress 0..1. */
-    fun ensureModel(context: Context, isCancelled: () -> Boolean, onProgress: (Float) -> Unit) {
-        if (isModelReady(context)) return
-        val target = modelFile(context)
+    fun ensureModel(context: Context, q: CaptionQuality, isCancelled: () -> Boolean, onProgress: (Float) -> Unit) {
+        if (isModelReady(context, q)) return
+        val target = modelFile(context, q)
         target.parentFile?.mkdirs()
         val partial = File(target.path + ".part")
-        var url = URL(MODEL_URL)
+        var url = URL(BASE_URL + q.file)
         var connection: HttpURLConnection
         var redirects = 0
         // Hugging Face redirects to a CDN; follow it (and any https→https hops) by hand.
@@ -79,35 +83,34 @@ object Transcriber {
                 }
             }
         }
-        if (partial.length() < MIN_MODEL_BYTES) {
+        if (partial.length() < q.minBytes) {
             partial.delete()
             throw IOException("Caption model download was incomplete")
         }
         partial.renameTo(target)
     }
 
-    /** Decodes the video's audio to 16 kHz mono, the only format Whisper accepts. */
-    fun loadAudio(context: Context, uri: Uri, isCancelled: () -> Boolean): FloatArray {
-        val out = FloatList(1 shl 20)
+    /** Decodes part of a video's audio to clean 16 kHz mono, the format Whisper expects. */
+    fun loadAudio(context: Context, uri: Uri, startMs: Long, endMs: Long, out: FloatList, isCancelled: () -> Boolean) {
+        var filter: LowPass? = null
         var resampler: Resampler? = null
-        AudioDecoder.decode(context, uri, isCancelled) { samples, count, rate ->
-            if (out.size >= MAX_SECONDS * 16_000) return@decode
+        AudioDecoder.decode(context, uri, isCancelled, startMs * 1000, endMs * 1000) { samples, count, rate ->
+            val f = filter ?: LowPass(rate).also { filter = it }
             val r = resampler ?: Resampler(rate, 16_000).also { resampler = it }
-            r.process(samples, count, out)
+            r.process(f.process(samples, count), count, out)
         }
-        return out.toArray()
     }
 
-    fun transcribe(context: Context, audio16k: FloatArray, language: String): List<Words> {
-        if (audio16k.size < 16_000) return emptyList()
-        val ctx = WhisperNative.initContext(modelFile(context).absolutePath)
+    fun transcribe(context: Context, q: CaptionQuality, audio16k: FloatArray, language: String): List<Words> {
+        if (audio16k.size < 8_000) return emptyList()
+        val ctx = WhisperNative.initContext(modelFile(context, q).absolutePath)
         if (ctx == 0L) {
-            modelFile(context).delete() // likely corrupt; re-download next time
+            modelFile(context, q).delete() // likely corrupt; re-download next time
             throw IOException("Couldn't load the caption model. Try again to re-download it.")
         }
         try {
             val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-            val raw = WhisperNative.transcribe(ctx, audio16k, threads, language, 28)
+            val raw = WhisperNative.transcribe(ctx, audio16k, threads, language, 32)
                 ?: throw IOException("Transcription stopped")
             return parse(String(raw, Charsets.UTF_8))
         } finally {

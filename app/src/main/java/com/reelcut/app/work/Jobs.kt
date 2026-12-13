@@ -27,9 +27,15 @@ data class AnalyzeJob(override val projectId: String, val assetId: String, val n
     override val label get() = "Finding pauses in $name"
 }
 
-data class TranscribeJob(override val projectId: String, val assetId: String, val name: String) : Job {
-    override val key get() = "tx:$assetId"
-    override val label get() = "Writing captions for $name"
+data class MotionJob(override val projectId: String, val assetId: String, val name: String) : Job {
+    override val key get() = "mo:$assetId"
+    override val label get() = "Finding still moments in $name"
+}
+
+/** Captions for whatever is currently in the edit (not whole source videos). */
+data class CaptionsJob(override val projectId: String, val quality: com.reelcut.app.captions.CaptionQuality) : Job {
+    override val key get() = "tx:$projectId"
+    override val label get() = "Writing captions"
 }
 
 data class MusicJob(override val projectId: String) : Job {

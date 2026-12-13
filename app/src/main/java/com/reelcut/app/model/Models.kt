@@ -115,7 +115,7 @@ data class Project(
     val aspectOverride: Aspect? = null,
     val cutMode: CutMode = CutMode.PAUSES,
     val cutStrength: Float = 0.5f,
-    val captionsOn: Boolean = true,
+    val captionsOn: Boolean = false,
     val captionStyle: CaptionStyle = CaptionStyle.BOLD_BOX,
     /** Vertical position of captions, 0 = top, 1 = bottom. */
     val captionY: Float = 0.7f,
@@ -157,4 +157,6 @@ data class Analysis(
     /** Null until transcribed. */
     val words: List<Words>? = null,
     val transcribeLanguage: String = "",
+    /** Source ranges already transcribed, so only new parts of an edit are processed. */
+    val transcribed: List<Span> = emptyList(),
 )

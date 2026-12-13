@@ -65,7 +65,7 @@ import kotlin.math.roundToLong
 
 private val RULER = 16.dp
 private val VIDEO = 52.dp
-private val CAPS = 16.dp
+private val CAPS = 18.dp
 private val MUSIC = 26.dp
 private val GAP = 5.dp
 
@@ -86,6 +86,7 @@ fun TimelineView(
     musicSelected: Boolean,
     captionsSelected: Boolean,
     onScrub: (Long) -> Unit,
+    onScrubEnd: () -> Unit,
     onUserScrollStart: () -> Unit,
     onSelectClip: (Int) -> Unit,
     onSelectMusic: () -> Unit,
@@ -139,6 +140,9 @@ fun TimelineView(
             }
         }
         LaunchedEffect(dragged) { if (dragged) onUserScrollStart() }
+        LaunchedEffect(Unit) {
+            snapshotFlow { scroll.isScrollInProgress }.collectLatest { moving -> if (!moving && !programmatic[0]) onScrubEnd() }
+        }
 
         // Load filmstrip frames for the visible stretch.
         val tileW = videoH * 0.75f
@@ -251,9 +255,12 @@ fun TimelineView(
                 plan.captions.forEach { c ->
                     val x0 = xOf(c.startMs)
                     val x1 = xOf(c.endMs)
-                    drawRoundRect(if (project.captionsOn) Color(0xFF3A3A3F) else Color(0xFF242427), Offset(x0, capsTop + 2f), Size((x1 - x0 - 2f).coerceAtLeast(2f), capsH - 4f), CornerRadius(3f))
+                    val active = positionMs >= c.startMs && positionMs < c.endMs
+                    val fill = when { !project.captionsOn -> Color(0xFF242427); active -> C.Green; else -> Color(0xFF3A3A3F) }
+                    drawRoundRect(fill, Offset(x0, capsTop + 1f), Size((x1 - x0 - 2f).coerceAtLeast(2f), capsH - 2f), CornerRadius(3f))
+                    if (x1 - x0 > 30) clipRect(x0, capsTop, x1 - 3f, capsTop + capsH) { drawLabel(measurer, c.text, Offset(x0 + 3f, capsTop + 1f)) }
                 }
-                if (plan.captions.isEmpty()) drawLabel(measurer, if (project.captionsOn) "Captions appear here when they're ready" else "Captions off", Offset(half + 4f, capsTop))
+                if (plan.captions.isEmpty()) drawLabel(measurer, if (project.captionsOn) "No captions yet: open Captions → Generate" else "Captions off · tap to add", Offset(half + 4f, capsTop))
                 // Music.
                 drawMusic(project, plan, measurer, half, pxPerSec, musicTop, musicH, contentW - viewW, musicSelected)
             }

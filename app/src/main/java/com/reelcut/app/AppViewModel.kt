@@ -109,7 +109,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun newProject() {
         val name = "Video " + SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date())
-        val p = repo.create(Project(name = name))
+        val lang = Locale.getDefault().language.takeIf { it in setOf("en", "es", "fr", "pt", "de", "it", "hi", "ja", "ko", "zh") } ?: "auto"
+        val p = repo.create(Project(name = name, captionLanguage = lang))
         picks.clear()
         go(Screen.AddMedia(p.id, adding = false))
     }

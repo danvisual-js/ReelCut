@@ -165,6 +165,12 @@ object CompositionFactory {
 @UnstableApi
 class MusicEnvelope private constructor(private val gains: FloatArray) {
 
+    /** Gain at an output time, for the live preview. */
+    fun gainAt(outMs: Long): Float {
+        val i = (outMs / 10).toInt()
+        return if (i in gains.indices) gains[i] else 0f
+    }
+
     fun from(outStartMs: Long): GainProcessor.GainProvider = object : GainProcessor.GainProvider {
         override fun getGainFactorAtSamplePosition(samplePosition: Long, sampleRate: Int): Float {
             val ms = outStartMs + samplePosition * 1000 / sampleRate
