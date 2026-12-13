@@ -39,6 +39,9 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material.icons.filled.GraphicEq
@@ -99,7 +102,7 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
     var fullscreen by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var previewWeight by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableFloatStateOf(0.9f) }
     val heights = androidx.compose.runtime.remember { intArrayOf(0, 0) } // preview px, panel px
-    val imeVisible = androidx.compose.foundation.layout.WindowInsets.isImeVisible
+    val imeVisible = WindowInsets.isImeVisible
 
     if (fullscreen && plan?.pieces?.isNotEmpty() == true) {
         FullscreenPreview(ed, p, plan!!, position) { fullscreen = false }
@@ -164,7 +167,7 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
                             .then(
                                 if (framing) Modifier.pointerInput(Unit) {
                                     // Drag to move the footage, pinch to zoom it (Frame tool).
-                                    androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoomBy, _ ->
+                                    detectTransformGestures { _, pan, zoomBy, _ ->
                                         val i = (ed.selection as? Selection.Clip)?.index ?: return@detectTransformGestures
                                         ed.updateClip(i) { c ->
                                             c.copy(
