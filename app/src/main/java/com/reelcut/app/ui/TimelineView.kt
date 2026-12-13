@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -110,6 +111,9 @@ fun TimelineView(
     val thumbs = remember { mutableStateMapOf<String, ImageBitmap>() }
     val latestPlan by rememberUpdatedState(plan)
     val trimNow by rememberUpdatedState(onTrim)
+    // While dragging a clip's start edge: its length when the drag began, so the
+    // clip (and everything after it) can be drawn with its end held still.
+    val startDrag = remember { mutableStateOf<Pair<Int, Long>?>(null) }
 
     BoxWithConstraints(modifier.fillMaxWidth().background(C.Bg)) {
         val viewW = constraints.maxWidth.toFloat()
@@ -208,15 +212,18 @@ fun TimelineView(
             ) {
                 drawRuler(measurer, plan.durationMs, pxPerSec, half, ruler)
                 // Video blocks with filmstrips.
+                val shift = startShiftPx(startDrag.value, plan, pxPerSec)
+                fun offFor(i: Int) = if (startDrag.value != null && i >= startDrag.value!!.first) shift else 0f
                 plan.blocks.forEach { b ->
-                    val x0 = xOf(b.outStartMs)
-                    val x1 = xOf(b.outEndMs)
+                    val off = offFor(b.clipIndex)
+                    val x0 = xOf(b.outStartMs) + off
+                    val x1 = xOf(b.outEndMs) + off
                     val tint = C.Tints[b.clipIndex % C.Tints.size]
                     drawRect(tint, Offset(x0, videoTop), Size((x1 - x0 - 2f).coerceAtLeast(1f), videoH))
                     clipRect(x0, videoTop, x1 - 2f, videoTop + videoH) {
                         var x = x0
                         while (x < x1) {
-                            val outMs = ((x - half) / pxPerSec * 1000).roundToLong()
+                            val outMs = ((x - off - half) / pxPerSec * 1000).roundToLong()
                             val piece = plan.pieces.firstOrNull { outMs < it.outEndMs && it.clipIndex == b.clipIndex }
                             val a = piece?.let { project.asset(it.assetId) }
                             if (piece != null && a != null) {
@@ -230,7 +237,7 @@ fun TimelineView(
                     }
                     // Where auto-cut removed something inside this clip.
                     b.cutMarksMs.forEach { m ->
-                        val x = xOf(m)
+                        val x = xOf(m) + off
                         drawLine(C.Bg, Offset(x, videoTop), Offset(x, videoTop + videoH), strokeWidth = 3f)
                     }
                     val clip = project.clips.getOrNull(b.clipIndex)
@@ -275,7 +282,8 @@ fun TimelineView(
         if (sel != null) {
             val handleW = 14.dp
             val hw = with(density) { handleW.toPx() }
-            listOf(TrimEdge.START to xOf(sel.outStartMs), TrimEdge.END to xOf(sel.outEndMs) - hw).forEach { (edge, x) ->
+            val selShift = if (startDrag.value != null) startShiftPx(startDrag.value, plan, pxPerSec) else 0f
+            listOf(TrimEdge.START to xOf(sel.outStartMs) + selShift, TrimEdge.END to xOf(sel.outEndMs) - hw + selShift).forEach { (edge, x) ->
                 val screenX = x - scroll.value
                 if (screenX > -hw && screenX < viewW) {
                     // Trims live: the clip shortens under your finger and the preview shows the new edge frame.
@@ -286,9 +294,13 @@ fun TimelineView(
                             .background(Color.White)
                             .pointerInput(sel.clipIndex, edge) {
                                 detectHorizontalDragGestures(
-                                    onDragStart = { remainder[0] = 0f; onTrimStart() },
-                                    onDragEnd = { onTrimEnd() },
-                                    onDragCancel = { onTrimEnd() },
+                                    onDragStart = {
+                                        remainder[0] = 0f
+                                        if (edge == TrimEdge.START) startDrag.value = sel.clipIndex to (sel.outEndMs - sel.outStartMs)
+                                        onTrimStart()
+                                    },
+                                    onDragEnd = { startDrag.value = null; onTrimEnd() },
+                                    onDragCancel = { startDrag.value = null; onTrimEnd() },
                                 ) { change, amount ->
                                     change.consume()
                                     val exact = amount / pxPerSecState.floatValue * 1000f + remainder[0]
@@ -379,4 +391,11 @@ private fun DrawScope.drawMusic(
     }
     drawLabel(measurer, m.title, Offset(half + 4f, top + 2f))
     if (selected) drawRect(Color.White, Offset(half, top), Size(width, h), style = Stroke(width = 4f))
+}
+
+/** How far right to draw a clip whose start is being trimmed, so its end stays put until you let go. */
+private fun startShiftPx(drag: Pair<Int, Long>?, plan: Plan, pxPerSec: Float): Float {
+    val (index, startLen) = drag ?: return 0f
+    val b = plan.blocks.firstOrNull { it.clipIndex == index } ?: return 0f
+    return (startLen - (b.outEndMs - b.outStartMs)) / 1000f * pxPerSec
 }

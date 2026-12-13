@@ -25,36 +25,68 @@ object Platforms {
 }
 
 /**
- * A ready-made edit style. Applying one sets pacing, look and music; everything
- * stays editable afterwards.
+ * A ready-made edit in the style of a popular Reels/TikTok trend. Applying one
+ * re-cuts the footage into shots (each shot from a different video, in turn)
+ * and sets the look, transitions and music; everything stays editable.
  */
 data class Template(
     val id: String,
     val name: String,
     val blurb: String,
-    /** Shown as bars on the card: relative shot lengths. */
-    val rhythm: List<Int>,
-    /** Longest shot in seconds before the template cuts it (0 = don't chop). */
-    val maxShotSec: Float,
-    /** Target length in seconds (0 = platform's). */
+    /** Shot lengths in seconds, repeated in order. */
+    val shots: List<Float>,
+    /** Playback speed per shot, repeated in order (speed ramps). */
+    val speeds: List<Float> = listOf(1f),
+    /** Zoom per shot, repeated in order (punch-ins). */
+    val zooms: List<Float> = listOf(1f),
+    /** An opening shot that's longer or slower than the rest, in seconds (0 = none). */
+    val introSec: Float = 0f,
+    val introSpeed: Float = 1f,
+    /** Total length in seconds (0 = the platform's). */
     val targetSec: Int,
-    val cutStrength: Float,
-    val beatSync: Boolean,
-    val captionStyle: CaptionStyle,
     val transition: Transition,
-    val punchIn: Boolean,
-    /** Free-library search used to suggest a matching song. */
+    val transitionMs: Int,
+    val grade: Grade,
+    val letterbox: Boolean = false,
+    val captionStyle: CaptionStyle,
+    val beatSync: Boolean,
+    /** Keeps what's said (talking videos): trims to length instead of building a montage. */
+    val keepSpeech: Boolean = false,
+    /** Free-library search for a matching song. */
     val musicQuery: String,
-)
+) {
+    /** Shot lengths for the card's rhythm preview. */
+    val rhythm: List<Int> get() = (if (introSec > 0) listOf(introSec) else emptyList<Float>())
+        .plus(List(8) { shots[it % shots.size] }).map { (it * 10).toInt().coerceAtLeast(1) }
+}
 
 object Templates {
     val all = listOf(
-        Template("burst", "Fast bursts", "Half-second cuts on every beat", listOf(3, 2, 3, 2, 2, 3, 2, 3, 2, 2), 0.9f, 24, 0.9f, true, CaptionStyle.POP, Transition.NONE, false, "energetic electronic"),
-        Template("mellow", "Slow & mellow", "Long takes, soft dips between shots", listOf(30, 26, 34), 0f, 45, 0.3f, false, CaptionStyle.MINIMAL, Transition.DIP, false, "lofi chill"),
-        Template("punch", "Punch-in talk", "Zoom cuts that keep a talking video moving", listOf(10, 6, 12, 6, 10, 8), 6f, 50, 0.7f, false, CaptionStyle.BOLD_BOX, Transition.NONE, true, "upbeat background"),
-        Template("countdown", "Top 3 countdown", "Numbered sections with a beat under them", listOf(8, 16, 16, 16), 0f, 40, 0.6f, true, CaptionStyle.OUTLINE, Transition.NONE, false, "hip hop beat"),
-        Template("drop", "Beat-drop reveal", "Slow build, then quick cuts on the drop", listOf(24, 3, 3, 3, 3, 3, 3), 1.2f, 22, 0.85f, true, CaptionStyle.POP, Transition.NONE, false, "edm drop"),
-        Template("vlog", "Day-in-the-life", "Easy pace with dips between moments", listOf(9, 7, 11, 8, 10, 9, 8), 4f, 55, 0.5f, false, CaptionStyle.MINIMAL, Transition.DIP, false, "acoustic happy"),
+        Template("montage", "Beat Montage", "Quick cuts on every beat, white flashes, punchy colour",
+            shots = listOf(0.8f, 0.6f, 0.6f, 1.0f), targetSec = 20, transition = Transition.FLASH, transitionMs = 140,
+            grade = Grade.PUNCHY, captionStyle = CaptionStyle.POP, beatSync = true, musicQuery = "upbeat pop"),
+        Template("velocity", "Velocity", "Speed ramps: slow-mo into fast, zoom punches",
+            shots = listOf(1.4f, 1.0f, 1.8f), speeds = listOf(0.6f, 2.0f, 1.0f), targetSec = 18,
+            transition = Transition.ZOOM, transitionMs = 260, grade = Grade.PUNCHY, captionStyle = CaptionStyle.POP,
+            beatSync = true, musicQuery = "phonk"),
+        Template("cinematic", "Cinematic", "Letterbox bars, slow motion, film colour, soft fades",
+            shots = listOf(3.5f, 4.0f, 3.0f), speeds = listOf(0.8f), targetSec = 30, transition = Transition.DIP, transitionMs = 450,
+            grade = Grade.CINE, letterbox = true, captionStyle = CaptionStyle.MINIMAL, beatSync = false, musicQuery = "cinematic ambient"),
+        Template("dump", "Photo Dump", "A flash of every moment, faded film look",
+            shots = listOf(0.45f), targetSec = 12, transition = Transition.FLASH, transitionMs = 90, grade = Grade.FILM,
+            captionStyle = CaptionStyle.MINIMAL, beatSync = true, musicQuery = "indie pop"),
+        Template("storytime", "Storytime", "Talking video: keeps what you say, punch-in zooms, big captions",
+            shots = listOf(4f), zooms = listOf(1f, 1.15f), targetSec = 0, transition = Transition.NONE, transitionMs = 0,
+            grade = Grade.NONE, captionStyle = CaptionStyle.POP, beatSync = false, keepSpeech = true, musicQuery = "lofi chill"),
+        Template("dayinlife", "Day in the Life", "Easy pace, zoom-in transitions, warm colour",
+            shots = listOf(1.8f, 2.4f, 2.0f), targetSec = 30, transition = Transition.ZOOM, transitionMs = 220, grade = Grade.WARM,
+            captionStyle = CaptionStyle.MINIMAL, beatSync = false, musicQuery = "acoustic happy"),
+        Template("mono", "Black & White", "Moody monochrome with slow fades",
+            shots = listOf(2.5f, 3.0f), speeds = listOf(0.9f), targetSec = 25, transition = Transition.DIP, transitionMs = 380,
+            grade = Grade.BW, captionStyle = CaptionStyle.MINIMAL, beatSync = false, musicQuery = "piano"),
+        Template("drop", "Beat-Drop Reveal", "A slow build, then rapid flash cuts on the drop",
+            shots = listOf(0.5f), introSec = 4f, introSpeed = 0.7f, targetSec = 16, transition = Transition.FLASH, transitionMs = 110,
+            grade = Grade.PUNCHY, captionStyle = CaptionStyle.POP, beatSync = true, musicQuery = "edm drop"),
     )
 
     fun byId(id: String?) = all.firstOrNull { it.id == id }

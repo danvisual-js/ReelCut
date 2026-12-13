@@ -46,6 +46,13 @@ data class ClipItem(
     val zoom: Float = 1f,
     /** Marks a duplicate the "hook first" suggestion inserted, so it can be undone. */
     val isHook: Boolean = false,
+    /** Transition into this clip; null uses the project's default. */
+    val transitionIn: Transition? = null,
+    /** Fit shows the whole frame (with bars); Fill crops to the output shape. */
+    val fit: Boolean = false,
+    /** Where the frame sits when cropped or zoomed, -1..1 on each axis. */
+    val panX: Float = 0f,
+    val panY: Float = 0f,
 )
 
 @Serializable
@@ -68,7 +75,13 @@ enum class Aspect(val label: String, val w: Int, val h: Int) {
 }
 
 @Serializable
-enum class Transition { NONE, DIP }
+enum class Transition(val label: String) { NONE("None"), DIP("Fade"), FLASH("Flash"), ZOOM("Zoom in") }
+
+/** A colour look applied to the whole video. */
+@Serializable
+enum class Grade(val label: String) {
+    NONE("Original"), PUNCHY("Punchy"), CINE("Cinematic"), WARM("Warm"), FILM("Faded film"), BW("Black & white"),
+}
 
 @Serializable
 data class MusicChoice(
@@ -134,7 +147,12 @@ data class Project(
     val templateId: String? = null,
     /** The clips as they were before a template re-cut them, so it can be removed. */
     val templateBase: List<ClipItem>? = null,
+    /** Default transition between clips. */
     val transition: Transition = Transition.NONE,
+    val transitionMs: Int = 300,
+    val grade: Grade = Grade.NONE,
+    /** Cinematic black bars top and bottom. */
+    val letterbox: Boolean = false,
     val ai: AiState = AiState(),
     val export: ExportSettings = ExportSettings(),
 ) {

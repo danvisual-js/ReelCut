@@ -139,25 +139,83 @@ class TitleOverlay(private val text: String, private val seconds: Float) : Bitma
     }
 }
 
-/** Dips to black around each cut, for the softer templates. */
+/** Fade (through black) and flash (through white) transitions at cuts. */
 @UnstableApi
-class DipOverlay(private val cutsMs: List<Long>, private val halfMs: Long = 220) : BitmapOverlay() {
+class TransitionOverlay(private val cuts: List<com.reelcut.app.model.Cut>) : BitmapOverlay() {
     private val black: Bitmap by lazy { Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) } }
+    private val white: Bitmap by lazy { Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) } }
     private var size = Size(1080, 1920)
+    private var current: com.reelcut.app.model.Cut? = null
 
     override fun configure(videoSize: Size) { size = videoSize }
 
-    override fun getBitmap(presentationTimeUs: Long): Bitmap = black
+    private fun nearest(ms: Long) = cuts.minByOrNull { kotlin.math.abs(it.outMs - ms) }
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        current = nearest(presentationTimeUs / 1000)
+        return if (current?.transition == com.reelcut.app.model.Transition.FLASH) white else black
+    }
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
         val ms = presentationTimeUs / 1000
-        val nearest = cutsMs.minByOrNull { kotlin.math.abs(it - ms) }
-        val d = if (nearest == null) Long.MAX_VALUE else kotlin.math.abs(nearest - ms)
-        val alpha = if (d >= halfMs) 0f else 1f - d.toFloat() / halfMs
-        return StaticOverlaySettings.Builder()
-            .setScale(size.width / 16f, size.height / 16f)
-            .setAlphaScale(alpha)
-            .build()
+        val c = current ?: nearest(ms)
+        val alpha = if (c == null) 0f else TransitionMath.alpha(c, ms)
+        return StaticOverlaySettings.Builder().setScale(size.width / 16f, size.height / 16f).setAlphaScale(alpha).build()
+    }
+}
+
+object TransitionMath {
+    /** Opacity of the fade/flash colour at a time; 0 away from cuts. */
+    fun alpha(c: com.reelcut.app.model.Cut, ms: Long): Float {
+        if (c.transition != com.reelcut.app.model.Transition.DIP && c.transition != com.reelcut.app.model.Transition.FLASH) return 0f
+        val half = c.durationMs / 2f
+        val d = kotlin.math.abs(ms - c.outMs)
+        if (d >= half) return 0f
+        val a = 1f - d / half
+        // A flash peaks bright and falls off quickly.
+        return if (c.transition == com.reelcut.app.model.Transition.FLASH) a * a * 0.9f else a
+    }
+}
+
+/** Cinematic black bars (2.39:1 inside the frame). */
+@UnstableApi
+class LetterboxOverlay : BitmapOverlay() {
+    private var bitmap: Bitmap? = null
+    private var size = Size(1080, 1920)
+
+    override fun configure(videoSize: Size) {
+        if (videoSize != size || bitmap == null) {
+            size = videoSize
+            bitmap = Letterbox.bitmap(size.width, size.height)
+        }
+    }
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap = bitmap ?: Letterbox.bitmap(size.width, size.height).also { bitmap = it }
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+        val b = bitmap ?: return StaticOverlaySettings.Builder().build()
+        return StaticOverlaySettings.Builder().setScale(size.width.toFloat() / b.width, size.height.toFloat() / b.height).build()
+    }
+}
+
+object Letterbox {
+    /** Height of each bar as a fraction of the frame. */
+    fun barFraction(w: Int, h: Int): Float {
+        val inner = w / 2.39f
+        return if (inner >= h) 0.06f else ((h - inner) / 2f / h).coerceIn(0.06f, 0.2f)
+    }
+
+    fun bitmap(w: Int, h: Int): Bitmap {
+        // Drawn at quarter size and scaled up: bars are flat colour.
+        val bw = (w / 4).coerceAtLeast(2)
+        val bh = (h / 4).coerceAtLeast(2)
+        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val bar = (bh * barFraction(w, h)).toInt()
+        val c = Canvas(bmp)
+        val p = Paint().apply { color = Color.BLACK }
+        c.drawRect(0f, 0f, bw.toFloat(), bar.toFloat(), p)
+        c.drawRect(0f, (bh - bar).toFloat(), bw.toFloat(), bh.toFloat(), p)
+        return bmp
     }
 }
 

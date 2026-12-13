@@ -13,7 +13,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -22,8 +21,6 @@ import androidx.media3.transformer.Effects
 import com.reelcut.app.model.Plan
 import com.reelcut.app.model.Project
 import com.reelcut.app.model.Span
-import com.reelcut.app.model.Templates
-import com.reelcut.app.model.Transition
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -54,8 +51,11 @@ object CompositionFactory {
     ): Output {
         require(plan.pieces.isNotEmpty()) { "Add a video first" }
         val (w, h) = size(project, shortSide)
-        val presentation = Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+        val crop = Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+        val fitP = Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
         val voiceGain = project.voiceVolume
+        val grade = Look.effects(project.grade)
+        val zoomCuts = plan.cuts.filter { it.transition == com.reelcut.app.model.Transition.ZOOM }.associateBy { it.outMs }
 
         val videoItems = plan.pieces.map { p ->
             val asset = project.asset(p.assetId)!!
@@ -70,8 +70,13 @@ object CompositionFactory {
                 .build()
             val video = ArrayList<Effect>()
             if (fps != null) video += FrameDropEffect.createDefaultFrameDropEffect(fps.toFloat())
-            if (p.zoom != 1f) video += ScaleAndRotateTransformation.Builder().setScale(p.zoom, p.zoom).build()
-            video += presentation
+            video += grade
+            val zoomIn = if (p.clipStart) zoomCuts[p.outStartMs]?.durationMs ?: 0 else 0
+            if (p.zoom != 1f || p.panX != 0f || p.panY != 0f || zoomIn > 0) {
+                val (hx, hy) = Look.hidden(asset.width, asset.height, w, h, p.fit, p.zoom)
+                video += FrameTransform(p.zoom, p.panX, p.panY, hx, hy, zoomIn, p.speed)
+            }
+            video += if (p.fit) fitP else crop
             val builder = EditedMediaItem.Builder(mediaItem)
                 .setEffects(Effects(listOf(gain(voiceGain * p.volume), stereo()), video))
             if (p.speed != 1f) builder.setSpeed(ConstantSpeed(p.speed))
@@ -85,12 +90,10 @@ object CompositionFactory {
         musicSequence(project, plan)?.let { sequences += it }
 
         val overlays = ArrayList<TextureOverlay>()
-        val template = Templates.byId(project.templateId)
-        if (project.transition == Transition.DIP) {
-            val cuts = plan.pieces.drop(1).map { it.outStartMs }
-            if (cuts.isNotEmpty()) overlays += DipOverlay(cuts)
+        if (plan.cuts.any { it.transition == com.reelcut.app.model.Transition.DIP || it.transition == com.reelcut.app.model.Transition.FLASH }) {
+            overlays += TransitionOverlay(plan.cuts)
         }
-        if (template?.id == "countdown" && plan.blocks.size > 1) overlays += CountdownOverlay(plan.blocks.map { it.outStartMs })
+        if (project.letterbox) overlays += LetterboxOverlay()
         if (project.titleText.isNotBlank()) overlays += TitleOverlay(project.titleText.trim(), project.titleSeconds)
         if (project.captionsOn && burnCaptions && plan.captions.isNotEmpty()) {
             overlays += CaptionOverlay(plan.captions, project.captionStyle, project.captionY)

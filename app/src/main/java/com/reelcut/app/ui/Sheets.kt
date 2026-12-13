@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,6 +93,11 @@ fun ToolSheet(vm: AppViewModel, ed: EditorController, p: Project, plan: Plan?, t
             Tool.FORMAT -> FormatSheet(ed, p)
             Tool.CLIP -> ClipSheet(ed, p)
             Tool.MUSIC_EDIT -> MusicEditSheet(ed, p)
+            Tool.TRANSITIONS -> TransitionsSheet(ed, p)
+            Tool.LOOK -> LookSheet(ed, p)
+            Tool.REPLACE -> ReplaceSheet(vm, ed, p)
+            Tool.FRAME -> FrameSheet(ed, p)
+            Tool.CLIP_TRANSITION -> ClipTransitionSheet(ed, p)
         }
     }
 }
@@ -405,14 +411,100 @@ private fun ClipSheet(ed: EditorController, p: Project) {
     val i = (ed.selection as? Selection.Clip)?.index ?: return
     val c = p.clips.getOrNull(i) ?: return
     val a = p.asset(c.assetId) ?: return
-    if (!a.ready) { Text("This video is still downloading.", color = C.Muted); return }
-    val end = if (c.trimEndMs > 0) c.trimEndMs else a.durationMs
-    Text("${a.name} · ${a.origin.name.lowercase().replace('_', ' ')} · ${formatTime(a.durationMs)} long", color = C.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    LabeledSlider("Start at ${formatPrecise(c.trimStartMs)}", c.trimStartMs.toFloat(), 0f..a.durationMs.toFloat()) { v -> ed.trim(i, startMs = v.toLong()) }
-    LabeledSlider("End at ${formatPrecise(end)}", end.toFloat(), 0f..a.durationMs.toFloat()) { v -> ed.trim(i, endMs = v.toLong()) }
+    Text("${a.name} · drag the white edges on the timeline to trim", color = C.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     SectionLabel("Speed")
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(0.5f, 1f, 1.5f, 2f, 3f).forEach { s -> Chip("${s}x", c.speed == s, Modifier.weight(1f)) { ed.setSpeed(s) } }
+        listOf(0.5f, 0.75f, 1f, 1.5f, 2f, 3f).forEach { s -> Chip("${s}x", c.speed == s, Modifier.weight(1f)) { ed.setSpeed(s) } }
     }
     LabeledSlider("Clip volume ${(c.volume * 100).toInt()}%", c.volume) { v -> ed.setClipVolume(v) }
+}
+
+@Composable
+private fun TransitionsSheet(ed: EditorController, p: Project) {
+    SectionLabel("Between every clip")
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        com.reelcut.app.model.Transition.entries.forEach { t -> Chip(t.label, p.transition == t, Modifier.weight(1f)) { ed.edit { it.copy(transition = t) } } }
+    }
+    if (p.transition != com.reelcut.app.model.Transition.NONE) {
+        LabeledSlider("Length ${p.transitionMs} ms", p.transitionMs.toFloat(), 60f..1200f) { v -> ed.edit { it.copy(transitionMs = (v / 10).toInt() * 10) } }
+    }
+    val overrides = p.clips.count { it.transitionIn != null }
+    Text(
+        "Fade dips through black, Flash through white, Zoom in punches into the next clip. Tap a clip → Transition to change just that cut." +
+            if (overrides > 0) " $overrides cut(s) use their own transition." else "",
+        color = C.Muted, fontSize = 11.sp,
+    )
+    if (overrides > 0) SecondaryButton("Use this for every cut", Modifier.fillMaxWidth()) {
+        ed.edit { q -> q.copy(clips = q.clips.map { it.copy(transitionIn = null) }) }
+    }
+}
+
+@Composable
+private fun ClipTransitionSheet(ed: EditorController, p: Project) {
+    val i = (ed.selection as? Selection.Clip)?.index ?: return
+    val c = p.clips.getOrNull(i) ?: return
+    if (i == 0) { Text("The first clip has no cut before it. Pick another clip to change its transition.", color = C.Muted, fontSize = 12.sp); return }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Default (${p.transition.label})", c.transitionIn == null) { ed.updateClip(i) { it.copy(transitionIn = null) } }
+        com.reelcut.app.model.Transition.entries.forEach { t -> Chip(t.label, c.transitionIn == t) { ed.updateClip(i) { it.copy(transitionIn = t) } } }
+    }
+    Text("Plays at the cut into clip ${i + 1}. Length is set under Transitions.", color = C.Muted, fontSize = 11.sp)
+}
+
+@Composable
+private fun LookSheet(ed: EditorController, p: Project) {
+    SectionLabel("Colour")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        com.reelcut.app.model.Grade.entries.forEach { g -> Chip(g.label, p.grade == g) { ed.edit { it.copy(grade = g) } } }
+    }
+    OptionRow("Cinematic bars", "Black bars top and bottom", p.letterbox, if (p.letterbox) "ON" else "OFF") { ed.edit { it.copy(letterbox = !it.letterbox) } }
+}
+
+@UnstableApi
+@Composable
+private fun ReplaceSheet(vm: AppViewModel, ed: EditorController, p: Project) {
+    val i = (ed.selection as? Selection.Clip)?.index ?: return
+    val c = p.clips.getOrNull(i) ?: return
+    val context = LocalContext.current
+    Text("Pick footage for this slot. It keeps the same length and starts at that video's liveliest moment.", color = C.Muted, fontSize = 12.sp)
+    p.assets.filter { it.ready }.forEach { a ->
+        val thumb by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, a.uri) { value = com.reelcut.app.media.Thumbnails.frame(context, a.uri, 1000) }
+        Row(
+            Modifier.fillMaxWidth().background(if (a.id == c.assetId) C.GreenDim else C.Panel)
+                .border(1.dp, if (a.id == c.assetId) C.GreenLine else C.Divider, Square)
+                .clickable { ed.replaceClip(i, a.id) }.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(52.dp).height(40.dp).background(C.Raised)) {
+                thumb?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Text(a.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(formatTime(a.durationMs) + " · ${a.width}×${a.height}", color = C.Muted, fontSize = 11.sp)
+            }
+            if (a.id == c.assetId) Text("IN USE", color = C.GreenBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+    SecondaryButton("Add new footage", Modifier.fillMaxWidth()) { ed.pause(); vm.addMore(p.id) }
+}
+
+@Composable
+private fun FrameSheet(ed: EditorController, p: Project) {
+    val i = (ed.selection as? Selection.Clip)?.index ?: return
+    val c = p.clips.getOrNull(i) ?: return
+    val a = p.asset(c.assetId) ?: return
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Fill frame", !c.fit, Modifier.weight(1f)) { ed.updateClip(i) { it.copy(fit = false) } }
+        Chip("Fit whole video", c.fit, Modifier.weight(1f)) { ed.updateClip(i) { it.copy(fit = true) } }
+    }
+    Text("This video is ${a.width}×${a.height}; the output is ${p.aspect.label}. Drag on the preview to move it, pinch to zoom.", color = C.Muted, fontSize = 11.sp)
+    LabeledSlider("Zoom ${"%.2f".format(c.zoom)}x", c.zoom, 1f..3f) { v -> ed.updateClip(i) { it.copy(zoom = v) } }
+    LabeledSlider("Left ↔ Right", c.panX, -1f..1f) { v -> ed.updateClip(i) { it.copy(panX = v) } }
+    LabeledSlider("Top ↕ Bottom", c.panY, -1f..1f) { v -> ed.updateClip(i) { it.copy(panY = v) } }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        SecondaryButton("Reset", Modifier.weight(1f)) { ed.updateClip(i) { it.copy(zoom = 1f, panX = 0f, panY = 0f, fit = false) } }
+        SecondaryButton("Use for all clips", Modifier.weight(1.4f)) {
+            ed.editClips { q -> q.copy(clips = q.clips.map { it.copy(fit = c.fit, zoom = c.zoom, panX = c.panX, panY = c.panY) }) }
+        }
+    }
 }

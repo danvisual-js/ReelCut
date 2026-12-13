@@ -44,6 +44,7 @@ sealed interface Selection {
 enum class Tool(val title: String) {
     PLATFORM("Made for"), TEMPLATES("Templates"), AI("AI suggestions"), CAPTIONS("Captions"), TEXT("Text"),
     AUDIO("Audio"), CUTS("Auto-cut"), FORMAT("Format"), CLIP("Clip"), MUSIC_EDIT("Music"),
+    TRANSITIONS("Transitions"), LOOK("Look"), REPLACE("Replace footage"), FRAME("Frame"), CLIP_TRANSITION("Transition into this clip"),
 }
 
 /**
@@ -85,8 +86,8 @@ class EditorController(private val app: App, val projectId: String, private val 
         private set
     var videoH by mutableStateOf(0)
         private set
-    /** Zoom of the clip under the playhead (punch-in template). */
-    var zoom by mutableStateOf(1f)
+    /** The piece under the playhead (for its framing in the preview). */
+    var piece by mutableStateOf<com.reelcut.app.model.Piece?>(null)
         private set
     val position = MutableStateFlow(0L)
     private var ticker: Job? = null
@@ -110,8 +111,9 @@ class EditorController(private val app: App, val projectId: String, private val 
                     position.value = engine.outPositionMs
                     engine.tick()
                 }
-                zoom = engine.currentPiece?.zoom ?: 1f
-                delay(40)
+                val cur = engine.currentPiece
+                if (cur != piece) piece = cur
+                delay(if (engine.isPlaying) 30 else 60)
             }
         }
         project.value?.music?.let { m -> if (m.beatsMs.isEmpty() && m.uri.isNotEmpty()) Jobs.enqueue(app, MusicJob(projectId)) }
@@ -120,6 +122,13 @@ class EditorController(private val app: App, val projectId: String, private val 
     fun togglePlay() { if (engine.isPlaying) engine.pause() else engine.play() }
 
     fun pause() = engine.pause()
+
+    fun skip(deltaMs: Long) {
+        val d = plan.value?.durationMs ?: return
+        val t = (position.value + deltaMs).coerceIn(0, (d - 1).coerceAtLeast(0))
+        position.value = t
+        engine.seekOut(t)
+    }
 
     private var scrubbing = false
 
@@ -197,9 +206,17 @@ class EditorController(private val app: App, val projectId: String, private val 
         selection = Selection.None
     }
 
-    fun selectClip(i: Int) { selection = Selection.Clip(i); tool = Tool.CLIP; pause() }
+    fun selectClip(i: Int) {
+        selection = Selection.Clip(i); tool = Tool.CLIP; pause()
+        // Show the selected clip in the preview.
+        val b = plan.value?.blocks?.firstOrNull { it.clipIndex == i } ?: return
+        if (position.value !in b.outStartMs until b.outEndMs) seek(b.outStartMs + 30)
+    }
     fun selectMusic() { selection = Selection.Music; tool = Tool.MUSIC_EDIT; pause() }
-    fun deselect() { selection = Selection.None; if (tool == Tool.CLIP || tool == Tool.MUSIC_EDIT) tool = null }
+    fun deselect() {
+        selection = Selection.None
+        if (tool in setOf(Tool.CLIP, Tool.MUSIC_EDIT, Tool.REPLACE, Tool.FRAME, Tool.CLIP_TRANSITION)) tool = null
+    }
 
     // ---- Clip actions --------------------------------------------------------
 
@@ -240,6 +257,32 @@ class EditorController(private val app: App, val projectId: String, private val 
         // Show the frame at the edge being dragged.
         val block = plan.value?.blocks?.firstOrNull { it.clipIndex == index } ?: return
         previewFrame(if (startEdge) block.outStartMs else block.outEndMs + deltaOutMs - 40)
+    }
+
+    /** Puts different footage in a clip's slot, keeping the slot's length. */
+    fun replaceClip(index: Int, assetId: String) = editClips { p ->
+        val c = p.clips.getOrNull(index) ?: return@editClips p
+        val old = p.asset(c.assetId)
+        val asset = p.asset(assetId)?.takeIf { it.ready } ?: return@editClips p
+        val oldEnd = if (c.trimEndMs > 0) c.trimEndMs else old?.durationMs ?: 0
+        val len = (oldEnd - c.trimStartMs).coerceIn(500, asset.durationMs)
+        // Start at the liveliest moment of the new video that fits.
+        val a = repo.analysis(asset.id)
+        var bestStart = 0L
+        var best = Float.NEGATIVE_INFINITY
+        var t = 0L
+        while (t + len <= asset.durationMs) {
+            val score = (a?.motion?.getOrNull((t / 1000).toInt()) ?: 0f) + ((a?.loudness?.getOrNull((t / 100).toInt()) ?: -60) + 60) / 10f
+            if (score > best) { best = score; bestStart = t }
+            t += 500
+        }
+        p.copy(clips = p.clips.toMutableList().apply {
+            set(index, c.copy(assetId = asset.id, trimStartMs = bestStart, trimEndMs = bestStart + len, panX = 0f, panY = 0f, extraCuts = emptyList()))
+        })
+    }
+
+    fun updateClip(index: Int, change: (com.reelcut.app.model.ClipItem) -> com.reelcut.app.model.ClipItem) = editClips { p ->
+        p.copy(clips = p.clips.mapIndexed { k, c -> if (k == index) change(c) else c })
     }
 
     fun setSpeed(speed: Float) = clipIndex()?.let { i -> editClips { p -> p.copy(clips = p.clips.mapIndexed { k, c -> if (k == i) c.copy(speed = speed) else c }) } }
@@ -379,7 +422,13 @@ class EditorController(private val app: App, val projectId: String, private val 
         val p = project.value ?: return
         val base = p.templateBase?.let { p.copy(clips = it) } ?: p
         if (id == null || id == p.templateId) {
-            edit { base.copy(templateId = null, templateBase = null, transition = com.reelcut.app.model.Transition.NONE) }
+            edit {
+                base.copy(
+                    templateId = null, templateBase = null, transition = com.reelcut.app.model.Transition.NONE,
+                    grade = com.reelcut.app.model.Grade.NONE, letterbox = false,
+                    cutMode = if (base.cutMode == com.reelcut.app.model.CutMode.OFF) com.reelcut.app.model.CutMode.PAUSES else base.cutMode,
+                )
+            }
             return
         }
         val t = Templates.byId(id) ?: return

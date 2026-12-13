@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -36,7 +38,6 @@ import androidx.media3.common.util.UnstableApi
 import com.reelcut.app.model.CaptionStyle
 import com.reelcut.app.model.Plan
 import com.reelcut.app.model.Project
-import com.reelcut.app.model.Templates
 import com.reelcut.app.model.Transition
 import kotlin.math.abs
 import kotlin.math.max
@@ -53,17 +54,20 @@ fun PreviewView(
     player: androidx.media3.exoplayer.ExoPlayer,
     videoW: Int,
     videoH: Int,
-    zoom: Float,
+    piece: com.reelcut.app.model.Piece?,
     project: Project,
     plan: Plan,
     outMs: Long,
     modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(modifier.background(Color.Black)) {
+    BoxWithConstraints(modifier.clipToBounds().background(Color.Black)) {
         val density = LocalDensity.current
         val frameW = constraints.maxWidth.toFloat()
         val frameH = constraints.maxHeight.toFloat()
         val textureHolder = remember { arrayOfNulls<TextureView>(1) }
+        // Clip zoom plus the "Zoom in" transition at the start of a clip.
+        val zoomCut = if (piece?.clipStart == true) plan.cuts.firstOrNull { it.outMs == piece.outStartMs && it.transition == Transition.ZOOM } else null
+        val zoom = (piece?.zoom ?: 1f) * (zoomCut?.let { com.reelcut.app.media.Look.transitionZoom(outMs - piece!!.outStartMs, it.durationMs) } ?: 1f)
 
         AndroidView(
             factory = { ctx ->
@@ -71,30 +75,32 @@ fun PreviewView(
                     textureHolder[0] = tv
                     player.setVideoTextureView(tv)
                     tv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                        (v.tag as? FloatArray)?.let { a -> centerCrop(v as TextureView, a[0].toInt(), a[1].toInt(), a[2]) }
+                        (v.tag as? Frame)?.let { f -> applyFrame(v as TextureView, f) }
                     }
                 }
             },
             modifier = Modifier.fillMaxSize(),
-            update = { tv -> tv.tag = floatArrayOf(videoW.toFloat(), videoH.toFloat(), zoom); centerCrop(tv, videoW, videoH, zoom) },
+            update = { tv ->
+                val f = Frame(videoW, videoH, piece?.fit ?: false, zoom, piece?.panX ?: 0f, piece?.panY ?: 0f, project.grade)
+                if (tv.tag != f) { tv.tag = f; applyFrame(tv, f) }
+            },
         )
         DisposableEffect(player) { onDispose { textureHolder[0]?.let { player.clearVideoTextureView(it) } } }
 
         val short = min(frameW, frameH)
         fun sp(px: Float): TextUnit = with(density) { px.toSp() }
 
-        // Dip to black around cuts.
-        if (project.transition == Transition.DIP) {
-            val nearest = plan.pieces.drop(1).minOfOrNull { abs(it.outStartMs - outMs) } ?: Long.MAX_VALUE
-            if (nearest < 220) Box(Modifier.fillMaxSize().alpha(1f - nearest / 220f).background(Color.Black))
+        // Fade and flash transitions.
+        plan.cuts.minByOrNull { abs(it.outMs - outMs) }?.let { c ->
+            val a = com.reelcut.app.media.TransitionMath.alpha(c, outMs)
+            if (a > 0f) Box(Modifier.fillMaxSize().alpha(a).background(if (c.transition == Transition.FLASH) Color.White else Color.Black))
         }
 
-        // Countdown numbers.
-        if (Templates.byId(project.templateId)?.id == "countdown" && plan.blocks.size > 1) {
-            val i = plan.blocks.indexOfLast { it.outStartMs <= outMs }
-            if (i >= 0 && outMs - plan.blocks[i].outStartMs < 1500) {
-                CenteredAt(0.275f) { StyledText("#${plan.blocks.size - i}", CaptionStyle.POP, sp(short * 0.2f)) }
-            }
+        // Letterbox bars.
+        if (project.letterbox) {
+            val bar = com.reelcut.app.media.Letterbox.barFraction(frameW.toInt(), frameH.toInt())
+            Box(Modifier.fillMaxWidth().fillMaxHeight(bar).background(Color.Black).align(Alignment.TopCenter))
+            Box(Modifier.fillMaxWidth().fillMaxHeight(bar).background(Color.Black).align(Alignment.BottomCenter))
         }
 
         // Intro title.
@@ -157,15 +163,15 @@ private fun StyledText(text: String, style: CaptionStyle, size: TextUnit, maxWid
     }
 }
 
-/** Fills the frame with the video, cropping the overflow, like the export does. */
-private fun centerCrop(tv: TextureView, videoW: Int, videoH: Int, zoom: Float) {
-    val vw = tv.width.toFloat()
-    val vh = tv.height.toFloat()
-    if (vw <= 0 || vh <= 0 || videoW <= 0 || videoH <= 0) return
-    val s = max(vw / videoW, vh / videoH)
-    val sx = videoW * s / vw * zoom
-    val sy = videoH * s / vh * zoom
-    tv.setTransform(Matrix().apply { setScale(sx, sy, vw / 2, vh / 2) })
+private data class Frame(val videoW: Int, val videoH: Int, val fit: Boolean, val zoom: Float, val panX: Float, val panY: Float, val grade: com.reelcut.app.model.Grade)
+
+/** Frames the video like the export (fill or fit, zoom, pan) and applies the colour look. */
+private fun applyFrame(tv: TextureView, f: Frame) {
+    com.reelcut.app.media.Look.viewMatrix(tv.width.toFloat(), tv.height.toFloat(), f.videoW, f.videoH, f.fit, f.zoom, f.panX, f.panY)
+        ?.let { tv.setTransform(it) }
+    val cm = com.reelcut.app.media.Look.colorMatrix(f.grade)
+    if (cm == null) tv.setLayerPaint(null)
+    else tv.setLayerPaint(android.graphics.Paint().apply { colorFilter = android.graphics.ColorMatrixColorFilter(cm) })
 }
 
 @Suppress("unused")

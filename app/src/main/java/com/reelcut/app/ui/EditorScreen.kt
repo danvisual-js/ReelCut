@@ -24,6 +24,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Replay5
+import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -83,6 +87,7 @@ import kotlin.math.roundToLong
 
 private data class ToolButton(val label: String, val icon: ImageVector, val tint: Color = C.Text, val onClick: () -> Unit)
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @UnstableApi
 @Composable
 fun EditorScreen(vm: AppViewModel, ed: EditorController) {
@@ -94,6 +99,7 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
     var fullscreen by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var previewWeight by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableFloatStateOf(0.9f) }
     val heights = androidx.compose.runtime.remember { intArrayOf(0, 0) } // preview px, panel px
+    val imeVisible = androidx.compose.foundation.layout.WindowInsets.isImeVisible
 
     if (fullscreen && plan?.pieces?.isNotEmpty() == true) {
         FullscreenPreview(ed, p, plan!!, position) { fullscreen = false }
@@ -139,6 +145,8 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
             }
         }
 
+        // While typing, the preview and timeline step aside so the field stays in view.
+        if (!imeVisible) {
         // Preview: plays the edit live, with captions and title drawn on top. Always fits inside its area.
         Box(
             Modifier.fillMaxWidth().weight(previewWeight).background(Color.Black)
@@ -150,8 +158,27 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val ratio = a.w.toFloat() / a.h
                     val w = if (maxWidth / maxHeight > ratio) maxHeight * ratio else maxWidth
-                    Box(Modifier.size(w, w / ratio).clickable { ed.togglePlay() }) {
-                        PreviewView(ed.engine.video, ed.videoW, ed.videoH, ed.zoom, p, plan!!, position, Modifier.fillMaxSize())
+                    val framing = ed.tool == Tool.FRAME && ed.selection is Selection.Clip
+                    Box(
+                        Modifier.size(w, w / ratio)
+                            .then(
+                                if (framing) Modifier.pointerInput(Unit) {
+                                    // Drag to move the footage, pinch to zoom it (Frame tool).
+                                    androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoomBy, _ ->
+                                        val i = (ed.selection as? Selection.Clip)?.index ?: return@detectTransformGestures
+                                        ed.updateClip(i) { c ->
+                                            c.copy(
+                                                zoom = (c.zoom * zoomBy).coerceIn(1f, 3f),
+                                                panX = (c.panX - pan.x / (size.width / 2f)).coerceIn(-1f, 1f),
+                                                panY = (c.panY - pan.y / (size.height / 2f)).coerceIn(-1f, 1f),
+                                            )
+                                        }
+                                    }
+                                } else Modifier.clickable { ed.togglePlay() }
+                            ),
+                    ) {
+                        PreviewView(ed.engine.video, ed.videoW, ed.videoH, ed.piece, p, plan!!, position, Modifier.fillMaxSize())
+                        if (framing) Box(Modifier.fillMaxSize().border(2.dp, C.GreenBright))
                     }
                 }
                 IconButton(onClick = { ed.pause(); fullscreen = true }, modifier = Modifier.align(Alignment.BottomEnd)) {
@@ -190,13 +217,15 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
 
         // Transport.
         Row(Modifier.fillMaxWidth().height(42.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${formatTime(position)} / ${formatTime(plan?.durationMs ?: 0)}", Modifier.width(140.dp), fontSize = 12.sp)
+            Text("${formatTime(position)} / ${formatTime(plan?.durationMs ?: 0)}", Modifier.width(92.dp), fontSize = 11.sp)
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = { ed.skip(-5000) }) { Icon(Icons.Default.Replay5, "Back 5 seconds", tint = C.Text) }
             IconButton(onClick = ed::togglePlay) {
                 Icon(if (ed.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (ed.playing) "Pause" else "Play", tint = C.Text, modifier = Modifier.size(28.dp))
             }
+            IconButton(onClick = { ed.skip(5000) }) { Icon(Icons.Default.Forward5, "Forward 5 seconds", tint = C.Text) }
             Spacer(Modifier.weight(1f))
-            Row(Modifier.width(140.dp), horizontalArrangement = Arrangement.End) {
+            Row(horizontalArrangement = Arrangement.End) {
                 IconButton(onClick = { ed.pause(); fullscreen = true }) { Icon(Icons.Default.Fullscreen, "Full screen", tint = C.Text) }
                 IconButton(onClick = ed::undo, enabled = ed.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (ed.canUndo) C.Text else C.Faint) }
                 IconButton(onClick = ed::redo, enabled = ed.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (ed.canRedo) C.Text else C.Faint) }
@@ -225,6 +254,8 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(C.Divider))
 
+        }
+
         // Tool panel.
         Box(Modifier.fillMaxWidth().weight(1f).onHeight { heights[1] = it }) {
             val tool = ed.tool
@@ -236,8 +267,12 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
                 )
             } else Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().height(38.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (tool == Tool.CLIP) "Clip ${((ed.selection as? Selection.Clip)?.index ?: 0) + 1}" else tool.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                    IconButton(onClick = { if (tool == Tool.CLIP || tool == Tool.MUSIC_EDIT) ed.deselect() else ed.tool = null }) {
+                    val clipNo = ((ed.selection as? Selection.Clip)?.index ?: 0) + 1
+                    Text(
+                        when (tool) { Tool.CLIP -> "Clip $clipNo"; Tool.REPLACE, Tool.FRAME, Tool.CLIP_TRANSITION -> "Clip $clipNo · ${tool.title}"; else -> tool.title },
+                        Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
+                    )
+                    IconButton(onClick = { if (ed.selection != Selection.None) ed.deselect() else ed.tool = null }) {
                         Icon(Icons.Default.Done, "Done", tint = C.GreenBright)
                     }
                 }
@@ -250,13 +285,13 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
         val buttons: List<ToolButton> = when (val s = ed.selection) {
             is Selection.Clip -> {
                 val c = p.clips.getOrNull(s.index)
+                fun on(t: Tool) = if (ed.tool == t) C.GreenBright else C.Text
                 listOf(
                     ToolButton("Split", Icons.Default.ContentCut) { ed.splitAtPlayhead() },
-                    ToolButton("Trim", Icons.Default.Crop) { ed.tool = Tool.CLIP },
-                    ToolButton("Speed ${c?.speed ?: 1f}x", Icons.Default.Speed) {
-                        val order = listOf(1f, 1.5f, 2f, 0.5f)
-                        ed.setSpeed(order[(order.indexOf(c?.speed ?: 1f) + 1) % order.size])
-                    },
+                    ToolButton("Replace", Icons.Default.SwapHoriz, on(Tool.REPLACE)) { ed.tool = Tool.REPLACE },
+                    ToolButton("Frame", Icons.Default.Crop, on(Tool.FRAME)) { ed.tool = Tool.FRAME },
+                    ToolButton("Transition", Icons.Default.Animation, on(Tool.CLIP_TRANSITION)) { ed.tool = Tool.CLIP_TRANSITION },
+                    ToolButton("Speed ${c?.speed ?: 1f}x", Icons.Default.Speed, on(Tool.CLIP)) { ed.tool = Tool.CLIP },
                     ToolButton(if (c?.volume == 0f) "Unmute" else "Mute", if (c?.volume == 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp) {
                         ed.setClipVolume(if (c?.volume == 0f) 1f else 0f)
                     },
@@ -281,6 +316,8 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
                 ToolButton("Captions", Icons.Default.ClosedCaption, if (ed.tool == Tool.CAPTIONS) C.GreenBright else C.Text) { ed.tool = Tool.CAPTIONS },
                 ToolButton("Text", Icons.Default.TextFields, if (ed.tool == Tool.TEXT) C.GreenBright else C.Text) { ed.tool = Tool.TEXT },
                 ToolButton("Audio", Icons.Default.MusicNote, if (ed.tool == Tool.AUDIO) C.GreenBright else C.Text) { ed.tool = Tool.AUDIO },
+                ToolButton("Transitions", Icons.Default.Animation, if (ed.tool == Tool.TRANSITIONS) C.GreenBright else C.Text) { ed.tool = Tool.TRANSITIONS },
+                ToolButton("Look", Icons.Default.Palette, if (ed.tool == Tool.LOOK) C.GreenBright else C.Text) { ed.tool = Tool.LOOK },
                 ToolButton("Cuts", Icons.Default.ContentCut, if (ed.tool == Tool.CUTS) C.GreenBright else C.Text) { ed.tool = Tool.CUTS },
                 ToolButton("Format", Icons.Default.Crop, if (ed.tool == Tool.FORMAT) C.GreenBright else C.Text) { ed.tool = Tool.FORMAT },
             )
@@ -387,7 +424,7 @@ private fun FullscreenPreview(ed: EditorController, p: com.reelcut.app.model.Pro
             val ratio = p.aspect.w.toFloat() / p.aspect.h
             val w = if (maxWidth / maxHeight > ratio) maxHeight * ratio else maxWidth
             Box(Modifier.size(w, w / ratio)) {
-                PreviewView(ed.engine.video, ed.videoW, ed.videoH, ed.zoom, p, plan, position, Modifier.fillMaxSize())
+                PreviewView(ed.engine.video, ed.videoW, ed.videoH, ed.piece, p, plan, position, Modifier.fillMaxSize())
             }
         }
         if (controls) {
@@ -395,8 +432,12 @@ private fun FullscreenPreview(ed: EditorController, p: com.reelcut.app.model.Pro
             IconButton(onClick = onExit, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
                 Icon(Icons.Default.FullscreenExit, "Exit full screen", tint = Color.White)
             }
-            IconButton(onClick = { ed.togglePlay() }, modifier = Modifier.size(72.dp)) {
-                Icon(if (ed.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (ed.playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(56.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                IconButton(onClick = { ed.skip(-5000) }, modifier = Modifier.size(56.dp)) { Icon(Icons.Default.Replay5, "Back 5 seconds", tint = Color.White, modifier = Modifier.size(36.dp)) }
+                IconButton(onClick = { ed.togglePlay() }, modifier = Modifier.size(72.dp)) {
+                    Icon(if (ed.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (ed.playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(56.dp))
+                }
+                IconButton(onClick = { ed.skip(5000) }, modifier = Modifier.size(56.dp)) { Icon(Icons.Default.Forward5, "Forward 5 seconds", tint = Color.White, modifier = Modifier.size(36.dp)) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 androidx.compose.material3.Slider(

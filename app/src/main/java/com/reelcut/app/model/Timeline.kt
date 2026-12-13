@@ -16,6 +16,11 @@ data class Piece(
     val outStartMs: Long,
     val volume: Float,
     val zoom: Float,
+    val fit: Boolean = false,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+    /** True for the first piece of a clip (where its transition plays). */
+    val clipStart: Boolean = false,
 ) {
     val outLengthMs get() = ((srcEndMs - srcStartMs) / speed).roundToLong()
     val outEndMs get() = outStartMs + outLengthMs
@@ -23,6 +28,9 @@ data class Piece(
 
 /** A caption placed on the output timeline. */
 data class OutCaption(val startMs: Long, val endMs: Long, val text: String, val key: String)
+
+/** A cut between two clips and how it transitions. */
+data class Cut(val outMs: Long, val transition: Transition, val durationMs: Int)
 
 /** The clip as drawn on the timeline. */
 data class ClipBlock(val clipIndex: Int, val outStartMs: Long, val outEndMs: Long, val cutMarksMs: List<Long>)
@@ -36,6 +44,7 @@ data class Plan(
     val durationMs: Long,
     /** Source-video length of all clips before any cutting. */
     val rawMs: Long,
+    val cuts: List<Cut> = emptyList(),
 )
 
 /**
@@ -74,7 +83,8 @@ object Timeline {
                     val beat = beats.lastOrNull { it <= outEnd && outEnd - it <= 450 && it > cursor + 250 }
                     if (beat != null) srcEnd = r.startMs + ((beat - cursor) * clip.speed).roundToLong()
                 }
-                val p = Piece(index, clip.id, asset.id, r.startMs, srcEnd, clip.speed, cursor, clip.volume, clip.zoom)
+                val p = Piece(index, clip.id, asset.id, r.startMs, srcEnd, clip.speed, cursor, clip.volume, clip.zoom,
+                    clip.fit, clip.panX, clip.panY, clipStart = k == 0)
                 pieces += p
                 cursor = p.outEndMs
                 if (k < ranges.size - 1) marks += cursor
@@ -106,7 +116,11 @@ object Timeline {
 
         val speech = if (captions.isNotEmpty()) merge(captions.map { Span(it.startMs, it.endMs) }, 400)
         else loudSpans(pieces, analyses)
-        return Plan(pieces, blocks, captions.filter { it.endMs > it.startMs }, speech, cursor, raw)
+        val cuts = blocks.drop(1).mapNotNull { b ->
+            val t = project.clips[b.clipIndex].transitionIn ?: project.transition
+            if (t == Transition.NONE) null else Cut(b.outStartMs, t, project.transitionMs.coerceIn(60, 1200))
+        }
+        return Plan(pieces, blocks, captions.filter { it.endMs > it.startMs }, speech, cursor, raw, cuts)
     }
 
     /** Maps an output time to (clip index, source time) for seeking from the timeline. */
