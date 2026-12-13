@@ -32,6 +32,11 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -85,6 +90,14 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
     val position by ed.position.collectAsState()
     val jobs by Jobs.states.collectAsState()
     val p = project ?: return
+    var fullscreen by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var previewWeight by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableFloatStateOf(0.9f) }
+    val heights = androidx.compose.runtime.remember { intArrayOf(0, 0) } // preview px, panel px
+
+    if (fullscreen && plan?.pieces?.isNotEmpty() == true) {
+        FullscreenPreview(ed, p, plan!!, position) { fullscreen = false }
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
         // Top bar: back, platform, summary, export.
@@ -125,12 +138,23 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
             }
         }
 
-        // Preview: plays the edit live, with captions and title drawn on top.
-        Box(Modifier.fillMaxWidth().weight(0.9f).background(Color.Black), contentAlignment = Alignment.Center) {
+        // Preview: plays the edit live, with captions and title drawn on top. Always fits inside its area.
+        Box(
+            Modifier.fillMaxWidth().weight(previewWeight).background(Color.Black)
+                .onHeight { heights[0] = it },
+            contentAlignment = Alignment.Center,
+        ) {
             val a = p.aspect
             if (plan?.pieces?.isNotEmpty() == true) {
-                Box(Modifier.fillMaxHeight().aspectRatio(a.w.toFloat() / a.h, matchHeightConstraintsFirst = true).clickable { ed.togglePlay() }) {
-                    PreviewView(ed.engine.video, ed.videoW, ed.videoH, ed.zoom, p, plan!!, position, Modifier.fillMaxSize())
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val ratio = a.w.toFloat() / a.h
+                    val w = if (maxWidth / maxHeight > ratio) maxHeight * ratio else maxWidth
+                    Box(Modifier.size(w, w / ratio).clickable { ed.togglePlay() }) {
+                        PreviewView(ed.engine.video, ed.videoW, ed.videoH, ed.zoom, p, plan!!, position, Modifier.fillMaxSize())
+                    }
+                }
+                IconButton(onClick = { ed.pause(); fullscreen = true }, modifier = Modifier.align(Alignment.BottomEnd)) {
+                    Icon(Icons.Default.Fullscreen, "Full screen", tint = Color.White)
                 }
             } else {
                 Text(if (p.clips.isEmpty()) "Add a video to start" else "Getting your videos ready…", color = C.Muted, fontSize = 13.sp)
@@ -147,15 +171,32 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
             }
         }
 
+        // Drag this bar to make the preview bigger or smaller.
+        Box(
+            Modifier.fillMaxWidth().height(16.dp).background(C.Bg)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { change, dy ->
+                        change.consume()
+                        val total = (heights[0] + heights[1]).toFloat()
+                        if (total <= 0f) return@detectVerticalDragGestures
+                        val newPreview = (heights[0] + dy).coerceIn(total * 0.2f, total * 0.85f)
+                        heights[0] = newPreview.toInt(); heights[1] = (total - newPreview).toInt()
+                        previewWeight = newPreview / (total - newPreview)
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) { Box(Modifier.size(36.dp, 4.dp).background(C.Line, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))) }
+
         // Transport.
         Row(Modifier.fillMaxWidth().height(42.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${formatTime(position)} / ${formatTime(plan?.durationMs ?: 0)}", Modifier.width(96.dp), fontSize = 12.sp)
+            Text("${formatTime(position)} / ${formatTime(plan?.durationMs ?: 0)}", Modifier.width(140.dp), fontSize = 12.sp)
             Spacer(Modifier.weight(1f))
             IconButton(onClick = ed::togglePlay) {
                 Icon(if (ed.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (ed.playing) "Pause" else "Play", tint = C.Text, modifier = Modifier.size(28.dp))
             }
             Spacer(Modifier.weight(1f))
-            Row(Modifier.width(96.dp), horizontalArrangement = Arrangement.End) {
+            Row(Modifier.width(140.dp), horizontalArrangement = Arrangement.End) {
+                IconButton(onClick = { ed.pause(); fullscreen = true }) { Icon(Icons.Default.Fullscreen, "Full screen", tint = C.Text) }
                 IconButton(onClick = ed::undo, enabled = ed.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (ed.canUndo) C.Text else C.Faint) }
                 IconButton(onClick = ed::redo, enabled = ed.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (ed.canRedo) C.Text else C.Faint) }
             }
@@ -175,21 +216,16 @@ fun EditorScreen(vm: AppViewModel, ed: EditorController) {
                 onSelectMusic = { if (p.music != null) ed.selectMusic() else { ed.deselect(); ed.tool = Tool.AUDIO } },
                 onSelectCaptions = { ed.deselect(); ed.tool = Tool.CAPTIONS },
                 onDeselect = ed::deselect,
-                onTrim = { index, edge, deltaOut ->
-                    val c = p.clips.getOrNull(index) ?: return@TimelineView
-                    val asset = p.asset(c.assetId) ?: return@TimelineView
-                    val deltaSrc = (deltaOut * c.speed).roundToLong()
-                    val end = if (c.trimEndMs > 0) c.trimEndMs else asset.durationMs
-                    if (edge == TrimEdge.START) ed.trim(index, startMs = c.trimStartMs + deltaSrc)
-                    else ed.trim(index, endMs = end + deltaSrc)
-                },
+                onTrim = { index, edge, deltaOut -> ed.trimBy(index, edge == TrimEdge.START, deltaOut) },
+                onTrimStart = ed::pause,
+                onTrimEnd = ed::endTrim,
                 onAddMore = { ed.pause(); vm.addMore(p.id) },
             )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(C.Divider))
 
         // Tool panel.
-        Box(Modifier.fillMaxWidth().weight(1f)) {
+        Box(Modifier.fillMaxWidth().weight(1f).onHeight { heights[1] = it }) {
             val tool = ed.tool
             if (tool == null) {
                 Text(
@@ -316,6 +352,60 @@ private fun ProcessingOverlay(vm: AppViewModel, projectId: String) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SecondaryButton("Cancel", Modifier.weight(1f)) { mine.forEach { Jobs.cancel(it.job.key) } }
                 SecondaryButton("Continue in background", Modifier.weight(1.6f)) { vm.home() }
+            }
+        }
+    }
+}
+
+private fun Modifier.onHeight(onHeight: (Int) -> Unit) = this.onSizeChanged { onHeight(it.height) }
+
+/** Full-screen playback with its own controls; wide videos turn the phone sideways. */
+@UnstableApi
+@Composable
+private fun FullscreenPreview(ed: EditorController, p: com.reelcut.app.model.Project, plan: com.reelcut.app.model.Plan, position: Long, onExit: () -> Unit) {
+    val activity = androidx.compose.ui.platform.LocalContext.current as android.app.Activity
+    var controls by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+    androidx.activity.compose.BackHandler { onExit() }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val window = activity.window
+        val insets = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        insets.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insets.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        val before = activity.requestedOrientation
+        if (p.aspect.w > p.aspect.h) activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            insets.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            activity.requestedOrientation = before
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(controls, ed.playing) {
+        if (controls && ed.playing) { kotlinx.coroutines.delay(3000); controls = false }
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black).clickable { controls = !controls }, contentAlignment = Alignment.Center) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val ratio = p.aspect.w.toFloat() / p.aspect.h
+            val w = if (maxWidth / maxHeight > ratio) maxHeight * ratio else maxWidth
+            Box(Modifier.size(w, w / ratio)) {
+                PreviewView(ed.engine.video, ed.videoW, ed.videoH, ed.zoom, p, plan, position, Modifier.fillMaxSize())
+            }
+        }
+        if (controls) {
+            Box(Modifier.fillMaxSize().background(Color(0x55000000)))
+            IconButton(onClick = onExit, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                Icon(Icons.Default.FullscreenExit, "Exit full screen", tint = Color.White)
+            }
+            IconButton(onClick = { ed.togglePlay() }, modifier = Modifier.size(72.dp)) {
+                Icon(if (ed.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (ed.playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(56.dp))
+            }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                androidx.compose.material3.Slider(
+                    value = position.toFloat().coerceIn(0f, plan.durationMs.toFloat().coerceAtLeast(1f)),
+                    onValueChange = { ed.seek(it.toLong(), fromScrub = true) },
+                    onValueChangeFinished = { ed.endScrub() },
+                    valueRange = 0f..plan.durationMs.toFloat().coerceAtLeast(1f),
+                    colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = C.GreenBright, inactiveTrackColor = Color(0x66FFFFFF)),
+                )
+                Text("${formatTime(position)} / ${formatTime(plan.durationMs)}", color = Color.White, fontSize = 12.sp)
             }
         }
     }

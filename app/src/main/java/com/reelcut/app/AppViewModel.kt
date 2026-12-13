@@ -163,7 +163,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 repo.update(projectId) { p ->
                     val clips = newAssets.map { ClipItem(assetId = it.id) }
-                    val base = if (p.templateBase != null) p.copy(clips = p.templateBase, templateBase = null, templateId = null) else p
+                    // New videos join the current edit as it is (never an older pre-template version).
+                    val base = p.copy(templateBase = null)
                     base.copy(
                         assets = base.assets + newAssets,
                         clips = base.clips + clips,

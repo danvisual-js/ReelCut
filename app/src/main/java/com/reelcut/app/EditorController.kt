@@ -132,6 +132,17 @@ class EditorController(private val app: App, val projectId: String, private val 
         engine.seekOut(t)
     }
 
+    /** Shows a frame without moving the playhead or the timeline (used while trimming). */
+    fun previewFrame(outMs: Long) {
+        engine.setScrubbing(true)
+        engine.seekOut(outMs.coerceAtLeast(0))
+    }
+
+    fun endTrim() {
+        engine.setScrubbing(false)
+        engine.seekOut(position.value)
+    }
+
     fun endScrub() {
         if (scrubbing) { scrubbing = false; engine.setScrubbing(false); engine.seekOut(position.value) }
     }
@@ -158,6 +169,16 @@ class EditorController(private val app: App, val projectId: String, private val 
             redoStack.clear()
             canUndo = true; canRedo = false
         }
+    }
+
+    /**
+     * A manual change to the clips. If a template re-cut them, its cut is kept as
+     * the new starting point, so switching templates never brings back clips
+     * you deleted or undoes trims you made.
+     */
+    fun editClips(change: (Project) -> Project) = edit { p ->
+        val n = change(p)
+        if (n.clips != p.clips && n.templateBase != null) n.copy(templateBase = null) else n
     }
 
     fun undo() {
@@ -187,7 +208,7 @@ class EditorController(private val app: App, val projectId: String, private val 
     fun splitAtPlayhead() {
         val pl = plan.value ?: return
         val (index, srcMs) = Timeline.locate(pl, position.value) ?: return
-        edit { p ->
+        editClips { p ->
             val c = p.clips.getOrNull(index) ?: return@edit p
             val asset = p.asset(c.assetId) ?: return@edit p
             val end = if (c.trimEndMs > 0) c.trimEndMs else asset.durationMs
@@ -199,7 +220,7 @@ class EditorController(private val app: App, val projectId: String, private val 
         selection = Selection.Clip(index + 1)
     }
 
-    fun trim(index: Int, startMs: Long? = null, endMs: Long? = null) = edit { p ->
+    fun trim(index: Int, startMs: Long? = null, endMs: Long? = null) = editClips { p ->
         val c = p.clips.getOrNull(index) ?: return@edit p
         val asset = p.asset(c.assetId) ?: return@edit p
         val curEnd = if (c.trimEndMs > 0) c.trimEndMs else asset.durationMs
@@ -208,11 +229,24 @@ class EditorController(private val app: App, val projectId: String, private val 
         p.copy(clips = p.clips.toMutableList().apply { set(index, c.copy(trimStartMs = s, trimEndMs = if (e >= asset.durationMs) 0 else e)) })
     }
 
-    fun setSpeed(speed: Float) = clipIndex()?.let { i -> edit { p -> p.copy(clips = p.clips.mapIndexed { k, c -> if (k == i) c.copy(speed = speed) else c }) } }
-    fun setClipVolume(v: Float) = clipIndex()?.let { i -> edit { p -> p.copy(clips = p.clips.mapIndexed { k, c -> if (k == i) c.copy(volume = v) else c }) } }
+    /** Moves one edge of a clip by an output-time amount, from its latest state (used by live dragging). */
+    fun trimBy(index: Int, startEdge: Boolean, deltaOutMs: Long) {
+        val p = project.value ?: return
+        val c = p.clips.getOrNull(index) ?: return
+        val asset = p.asset(c.assetId) ?: return
+        val deltaSrc = (deltaOutMs * c.speed).toLong()
+        val end = if (c.trimEndMs > 0) c.trimEndMs else asset.durationMs
+        if (startEdge) trim(index, startMs = c.trimStartMs + deltaSrc) else trim(index, endMs = end + deltaSrc)
+        // Show the frame at the edge being dragged.
+        val block = plan.value?.blocks?.firstOrNull { it.clipIndex == index } ?: return
+        previewFrame(if (startEdge) block.outStartMs else block.outEndMs + deltaOutMs - 40)
+    }
+
+    fun setSpeed(speed: Float) = clipIndex()?.let { i -> editClips { p -> p.copy(clips = p.clips.mapIndexed { k, c -> if (k == i) c.copy(speed = speed) else c }) } }
+    fun setClipVolume(v: Float) = clipIndex()?.let { i -> editClips { p -> p.copy(clips = p.clips.mapIndexed { k, c -> if (k == i) c.copy(volume = v) else c }) } }
 
     fun duplicate() = clipIndex()?.let { i ->
-        edit { p -> p.copy(clips = p.clips.toMutableList().apply { add(i + 1, p.clips[i].copy(id = com.reelcut.app.model.newId(), isHook = false)) }) }
+        editClips { p -> p.copy(clips = p.clips.toMutableList().apply { add(i + 1, p.clips[i].copy(id = com.reelcut.app.model.newId(), isHook = false)) }) }
         selection = Selection.Clip(i + 1)
     }
 
@@ -220,12 +254,12 @@ class EditorController(private val app: App, val projectId: String, private val 
         val to = i + by
         val count = project.value?.clips?.size ?: 0
         if (to !in 0 until count) return@let
-        edit { p -> p.copy(clips = p.clips.toMutableList().apply { add(to, removeAt(i)) }) }
+        editClips { p -> p.copy(clips = p.clips.toMutableList().apply { add(to, removeAt(i)) }) }
         selection = Selection.Clip(to)
     }
 
     fun deleteClip() = clipIndex()?.let { i ->
-        edit { p -> p.copy(clips = p.clips.filterIndexed { k, _ -> k != i }) }
+        editClips { p -> p.copy(clips = p.clips.filterIndexed { k, _ -> k != i }) }
         deselect()
     }
 

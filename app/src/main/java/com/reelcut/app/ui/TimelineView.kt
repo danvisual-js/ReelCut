@@ -93,12 +93,15 @@ fun TimelineView(
     onSelectCaptions: () -> Unit,
     onDeselect: () -> Unit,
     onTrim: (clipIndex: Int, edge: TrimEdge, deltaOutMs: Long) -> Unit,
+    onTrimStart: () -> Unit,
+    onTrimEnd: () -> Unit,
     onAddMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current
-    var pxPerSec by remember { mutableFloatStateOf(with(density) { 44.dp.toPx() }) }
+    val pxPerSecState = remember { mutableFloatStateOf(with(density) { 44.dp.toPx() }) }
+    var pxPerSec by pxPerSecState
     val minPps = with(density) { 6.dp.toPx() }
     val maxPps = with(density) { 420.dp.toPx() }
     val scroll = rememberScrollState()
@@ -106,6 +109,7 @@ fun TimelineView(
     val measurer = rememberTextMeasurer()
     val thumbs = remember { mutableStateMapOf<String, ImageBitmap>() }
     val latestPlan by rememberUpdatedState(plan)
+    val trimNow by rememberUpdatedState(onTrim)
 
     BoxWithConstraints(modifier.fillMaxWidth().background(C.Bg)) {
         val viewW = constraints.maxWidth.toFloat()
@@ -274,26 +278,27 @@ fun TimelineView(
             listOf(TrimEdge.START to xOf(sel.outStartMs), TrimEdge.END to xOf(sel.outEndMs) - hw).forEach { (edge, x) ->
                 val screenX = x - scroll.value
                 if (screenX > -hw && screenX < viewW) {
-                    var dragAcc by remember(sel.clipIndex, edge) { mutableFloatStateOf(0f) }
+                    // Trims live: the clip shortens under your finger and the preview shows the new edge frame.
+                    val remainder = remember(sel.clipIndex, edge) { floatArrayOf(0f) }
                     Box(
                         Modifier.offset { IntOffset(screenX.roundToInt(), videoTop.roundToInt()) }
                             .size(handleW, VIDEO)
                             .background(Color.White)
-                            .pointerInput(sel.clipIndex, edge, pxPerSec) {
+                            .pointerInput(sel.clipIndex, edge) {
                                 detectHorizontalDragGestures(
-                                    onDragEnd = {
-                                        val ms = (dragAcc / pxPerSec * 1000).roundToLong()
-                                        if (ms != 0L) onTrim(sel.clipIndex, edge, ms)
-                                        dragAcc = 0f
-                                    },
-                                ) { change, amount -> change.consume(); dragAcc += amount }
+                                    onDragStart = { remainder[0] = 0f; onTrimStart() },
+                                    onDragEnd = { onTrimEnd() },
+                                    onDragCancel = { onTrimEnd() },
+                                ) { change, amount ->
+                                    change.consume()
+                                    val exact = amount / pxPerSecState.floatValue * 1000f + remainder[0]
+                                    val ms = exact.toLong()
+                                    remainder[0] = exact - ms
+                                    if (ms != 0L) trimNow(sel.clipIndex, edge, ms)
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) { Box(Modifier.size(2.dp, 16.dp).background(C.Bg)) }
-                    if (dragAcc != 0f) {
-                        // Live outline of where the edge will land.
-                        Box(Modifier.offset { IntOffset((screenX + dragAcc).roundToInt(), videoTop.roundToInt()) }.size(2.dp, VIDEO).background(C.GreenBright))
-                    }
                 }
             }
         }
